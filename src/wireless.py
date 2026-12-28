@@ -2,7 +2,7 @@
 import time
 from typing import NamedTuple
 
-from diagnose import SSID, adapters, field, run
+from diagnose import SSID, adapters, decode, field, run
 
 
 class Wifi(NamedTuple):
@@ -15,7 +15,7 @@ class Wifi(NamedTuple):
 
 def wlan(*args):
     result = run('netsh', 'wlan', *args)
-    text = result.stdout.decode('oem', 'replace')
+    text = decode(result.stdout)
     if result.returncode or (args[0] == 'show' and not field(text, 'Name|名称')):
         message = text.lower()
         if result.returncode == 5 or any(s in message for s in (

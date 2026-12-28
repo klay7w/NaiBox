@@ -388,7 +388,6 @@ class Dashboard(QWidget):
         rule(net)
         self.account = label('',12,GREEN,True)
         self.portal = button('手动认证 ↗',lambda: webbrowser.open(diagnose.PORTAL),'link')
-        self.portal.setEnabled(False)
         row(net,symbol('认证'),label('校园网认证'),self.account,None,self.portal,gap=7)
         self.auto_wifi = Switch('自动重连',self.set_reconnect)
         self.auto_wifi.setEnabled(False)
@@ -1011,7 +1010,7 @@ class Dashboard(QWidget):
                 for minutes,caption in [(15,'15 分钟'),(30,'30 分钟'),(60,'1 小时')]:
                     pause.addAction(caption,lambda checked=False,m=minutes:self.pause_auth(m))
                 menu.addMenu(pause)
-        menu.addAction('注销校园网  ↗',self.logout).setEnabled(self.portal.isEnabled())
+        menu.addAction('注销校园网  ↗',self.logout).setEnabled(bool(self.wifi and self.wifi[1]==diagnose.SSID))
         menu.open_at_button()
 
     def pause_auth(self,minutes):
@@ -1218,7 +1217,6 @@ class Dashboard(QWidget):
         connected = bool(data and data[1]==diagnose.SSID)
         self.connect_btn.setText('断开' if connected else '连接')
         self.connect_btn.setEnabled(connected or bool(data and data[2] is not None))
-        self.portal.setEnabled(connected)
         self.auto_wifi.setChecked(bool(data and data[2]))
         self.auto_wifi.setEnabled(bool(data and data[2] is not None))
         if self.wlan.action and error:

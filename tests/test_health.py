@@ -263,7 +263,10 @@ class DashboardTests(unittest.TestCase):
             request.assert_called_once_with('manual')
         w.wlan_result(('WLAN','',False),'')
         self.assertEqual(w.connect_btn.text(),'连接')
-        self.assertFalse(w.portal.isEnabled())
+        self.assertTrue(w.portal.isEnabled())
+        with patch.object(dashboard.webbrowser,'open') as open_url:
+            w.portal.click()
+            open_url.assert_called_once_with(diagnose.PORTAL)
         w.connect_btn.click()
         self.assertEqual(w.wlan.action,'connect')
         with patch.object(dashboard.QMessageBox,'warning') as warning:
@@ -314,7 +317,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertFalse(w.auto_wifi.isEnabled())
                 self.assertIn(message,w.notice.text())
                 self.assertTrue(w.notice.isVisible())
-                self.assertEqual(w.portal.isEnabled(),raw==connected)
+                self.assertTrue(w.portal.isEnabled())
 
     def test_home_feedback(self):
         w = self.w
@@ -669,3 +672,6 @@ class DashboardTests(unittest.TestCase):
             w.auto_auth.click()
             self.assertTrue(dashboard.auth.ENABLED.exists())
             forget.assert_not_called()
+
+    def test_disabled_link_button_uses_muted_style(self):
+        self.assertIn('QPushButton#link:disabled', dashboard.STYLE)

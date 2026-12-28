@@ -45,7 +45,7 @@ QPushButton#link:enabled:hover, QPushButton#activity:enabled:hover, QPushButton#
 QPushButton#metric:checked {background:#f2f6fd;}
 QPushButton#primary {background:#246de6; color:white; border:1px solid #246de6;}
 QPushButton#primary:hover {background:#1759cc;}
-QPushButton:disabled {color:#939ba7;}
+QPushButton:disabled, QPushButton#link:disabled {color:#939ba7;}
 QLineEdit:focus {border:1px solid #80acff;}
 QScrollArea, QScrollArea > QWidget > QWidget {border:0; background:transparent;}
 QScrollBar:vertical {width:5px; background:transparent;}

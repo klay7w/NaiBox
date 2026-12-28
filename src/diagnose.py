@@ -32,6 +32,13 @@ def run(name, *args):
         return subprocess.CompletedProcess([], 28, b'')
 
 
+def decode(raw):
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return raw.decode('oem', 'replace')
+
+
 def field(text, key):
     m = re.search(r'(?mi)^[ \t]*(?:' + key + r')[ \t]*[:：][ \t]*([^\r\n]*)', text)
     return m[1].strip() if m else ''
@@ -53,16 +60,16 @@ def adapters(raw):
 
 
 def network(details=False):
-    raw = run('netsh', 'wlan', 'show', 'interfaces').stdout.decode('oem', 'replace')
+    raw = decode(run('netsh', 'wlan', 'show', 'interfaces').stdout)
     for name, ssid, part in adapters(raw):
         if ssid != SSID:
             continue
         cfg = run('netsh', 'interface', 'ipv4', 'show', 'addresses', 'name=' + name)
         if cfg.returncode or not cfg.stdout.strip():
             raise RuntimeError('无法读取无线 IPv4 配置')
-        cfg = cfg.stdout.decode('oem', 'replace')
+        cfg = decode(cfg.stdout)
         data = dict(wifi=SSID, adapter=name, bssid=field(part, 'BSSID|AP BSSID'),
-                    band=field(part, 'Band|频带|频段'),
+                    band=field(part, 'Band|频带|频段|波段'),
                     signal=field(part, 'Signal|信号'), channel=field(part, 'Channel|频道|信道|通道'),
                     ip=field(cfg, 'IP Address|IP 地址'), gateway=field(cfg, 'Default Gateway|默认网关'))
         if details:
@@ -84,10 +91,10 @@ def checkup(title):
         return result
     name = data['adapter']
     profile = run('netsh','wlan','show','profile','name='+SSID,'interface='+name)
-    random_mac = field(profile.stdout.decode('oem','replace'),'MAC 随机化|MAC Randomization')
+    random_mac = field(decode(profile.stdout),'MAC 随机化|MAC Randomization')
     result.append(('随机硬件地址',random_mac or '未确认'))
     dns = run('netsh','interface','ipv4','show','dnsservers','name='+name)
-    servers = re.findall(r'\b(?:\d{1,3}\.){3}\d{1,3}\b',dns.stdout.decode('oem','replace'))
+    servers = re.findall(r'\b(?:\d{1,3}\.){3}\d{1,3}\b',decode(dns.stdout))
     result.append(('DNS 服务器','、'.join(servers) or '未确认'))
     result.append(('系统代理','已配置' if any(k in getproxies() for k in ('http','https','all')) else '未检测到'))
     ip = data['ip']

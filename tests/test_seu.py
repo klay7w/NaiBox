@@ -228,6 +228,55 @@ class WirelessTests(unittest.TestCase):
                 self.assertEqual(wireless.change(action,states[0]),states[1])
                 wlan.assert_called_once_with(*command)
 
+    def test_utf8_and_oem_netsh_output_are_both_decoded(self):
+        interface = (
+            '系统上有 1 个接口:\r\n\r\n'
+            '    名称 : WLAN 3\r\n'
+            '    说明 : Wi-Fi Adapter\r\n'
+            '    SSID : SEU-WLAN\r\n'
+            '    AP BSSID : 00:11:22:33:44:55\r\n'
+            '    波段 : 5 GHz\r\n'
+            '    通道 : 44\r\n'
+            '    信号 : 91%\r\n'
+            '    配置文件 : SEU-WLAN\r\n'
+        )
+        profile = '    名称 : SEU-WLAN\r\n        连接模式 : 手动连接\r\n    SSID 名称 :“SEU-WLAN”\r\n'
+        ipv4 = '    DHCP 已启用: 是\r\n    IP 地址: 10.0.0.2\r\n    默认网关: 10.0.0.1\r\n'
+        encodings = ['utf-8', 'utf-8-sig']
+        try:
+            interface.encode('oem')
+            encodings.append('oem')
+        except UnicodeEncodeError:
+            pass
+        for encoding in encodings:
+            with self.subTest(encoding=encoding):
+                iface_reply = SimpleNamespace(returncode=0, stdout=interface.encode(encoding))
+                ipv4_reply = SimpleNamespace(returncode=0, stdout=ipv4.encode(encoding))
+                prof_reply = SimpleNamespace(returncode=0, stdout=profile.encode(encoding))
+                with patch.object(net, 'run', side_effect=[iface_reply, ipv4_reply]):
+                    data = net.network(details=True)
+                self.assertEqual(
+                    (data['adapter'], data['wifi'], data['band'], data['channel'], data['ip'], data['gateway']),
+                    ('WLAN 3', net.SSID, '5 GHz', '44', '10.0.0.2', '10.0.0.1'),
+                )
+                with patch.object(wireless, 'run', side_effect=[iface_reply, prof_reply]):
+                    self.assertEqual(wireless.status(), wireless.Wifi('WLAN 3', net.SSID, False, net.SSID))
+        # Non-UTF-8 bytes fall back to OEM decoding on every Windows locale.
+        non_utf8 = b'Name : WLAN 3\r\nSSID : SEU-WLAN\r\nDescription : Card \x80\r\nBand : 5 GHz\r\n'
+        self.assertIn('Name : WLAN 3', net.decode(non_utf8))
+
+    def test_utf8_netsh_error_messages_are_recognized(self):
+        interface = SimpleNamespace(returncode=0, stdout='名称 : WLAN 3'.encode('utf-8'))
+        for code, text, reason in [
+            (1, '接口 "WLAN 3" 上不存在配置文件 "*"。'.encode('utf-8'), '未保存'),
+            (1, '位置权限被拒绝。'.encode('utf-8'), '权限'),
+        ]:
+            reply = SimpleNamespace(returncode=code, stdout=text)
+            with self.subTest(reason=reason), patch.object(wireless, 'run', side_effect=[interface, reply]):
+                state = wireless.status()
+                self.assertIsNone(state.auto)
+                self.assertIn(reason, state.error)
+
 
 class TrayTests(unittest.TestCase):
     def test_reopen_panel_from_tray(self):
