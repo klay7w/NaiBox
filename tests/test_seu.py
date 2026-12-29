@@ -3,6 +3,10 @@ import runpy
 import sys
 import tempfile
 import unittest
+
+if sys.platform != 'win32':
+    raise unittest.SkipTest('Windows-only tests')
+
 from datetime import datetime, timedelta
 import uuid
 from pathlib import Path

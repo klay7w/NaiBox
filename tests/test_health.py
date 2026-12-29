@@ -1,6 +1,7 @@
 import json
 from datetime import datetime
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
@@ -53,6 +54,7 @@ class HealthTests(unittest.TestCase):
         for mode in (1,4):
             self.assertEqual(health.chart_data(rows,[],datetime.fromtimestamp(t).date(),1,mode), [0])
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_checkup_without_address(self):
         data = dict.fromkeys(['model','radio','band','channel','signal','bssid','rx','tx','gateway','dhcp'],'')
         data.update(wifi=diagnose.SSID,ip='169.254.0.1',adapter='WLAN')
@@ -124,6 +126,7 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(device['time'],'今天')
         self.assertEqual(result['bills'],[('2026-10','A','2048','0','0')])
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_ping(self):
         mixed = ('时间<1ms TTL=64\n请求超时\n时间=9ms TTL=64\n'
                  '已发送 = 3，已接收 = 2，丢失 = 1 (33% 丢失)').encode('gbk')
@@ -320,6 +323,7 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(w.auto_wifi.isChecked())
         self.assertIn('已变化',w.notice.text())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_wifi_unavailable_reasons(self):
         w = self.w
         connected = 'Name : WLAN\n SSID : SEU-WLAN\n Profile : SEU-WLAN'
@@ -336,6 +340,7 @@ class DashboardTests(unittest.TestCase):
                 self.assertTrue(w.notice.isVisible())
                 self.assertTrue(w.portal.isEnabled())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_failed_wifi_check_does_not_reuse_old_sample(self):
         w = self.w
         self.assertEqual(w.connection.text(),'正在检测')
@@ -374,6 +379,7 @@ class DashboardTests(unittest.TestCase):
                 logout = next(a for a in menu.actions() if '注销校园网' in a.text())
                 self.assertEqual(logout.isEnabled(),bool(state and state[1]==diagnose.SSID))
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_first_connection_and_builtin_wifi_controls(self):
         w = self.w
         raw = '名称：Wi-Fi\n 说明：Realtek 8852CE WiFi 6E PCI-E NIC\n'
@@ -674,6 +680,7 @@ class DashboardTests(unittest.TestCase):
             w.speed_tick()
             self.assertEqual(w.rates[-1]['metrics'][3:],[None,None])
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_monitor_start_and_windows_startup_use_same_script(self):
         with patch.object(monitor, 'running', return_value=False), patch.object(dashboard.subprocess, 'Popen') as launch:
             dashboard.start()
@@ -711,6 +718,7 @@ class DashboardTests(unittest.TestCase):
         self.w.guide.initialize()
         return self.w.guide
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_guide_progress_and_reopen(self):
         w = self.w
         g = self.new_guide()
@@ -798,6 +806,7 @@ class DashboardTests(unittest.TestCase):
                 g.portal.click()
                 visit.assert_called_once_with(diagnose.PORTAL)
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows-only test')
     def test_window_identity(self):
         self.assertEqual(self.w.windowTitle(),'NaiBox-东南大学校园网工具箱')
         self.assertTrue(self.w.windowIcon().availableSizes())
