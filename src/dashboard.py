@@ -30,6 +30,7 @@ import health
 import monitor
 import tray
 import wireless
+from quickstart import QuickStart
 from runtime import MONITOR, PANEL, VERSION
 from widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
@@ -359,6 +360,7 @@ class Dashboard(QWidget):
 
     def navigate(self, i):
         QToolTip.hideText()
+        self.guide.setting_auth = False
         self.pages.setCurrentIndex(i)
         if i == 2:
             self.update_stats()
@@ -471,6 +473,8 @@ class Dashboard(QWidget):
         self.empty = label('暂无活动',12,MUTED)
         summary.addWidget(self.empty)
         page.addStretch()
+        self.guide = QuickStart(self)
+        page.insertWidget(0,self.guide)
 
     def change_range(self):
         QToolTip.hideText()
@@ -1129,13 +1133,15 @@ class Dashboard(QWidget):
         body.addWidget(panel)
         panel, about = card()
         row(about, label('NaiBox',14,INK,True), label('v'+VERSION,12,MUTED), None,
-            button('使用帮助  ↗',lambda: webbrowser.open(REPOSITORY+'/blob/main/docs/guide.md'),'link'),
+            button('快速上手',self.guide.reopen,'link'),
             button('GitHub  ↗',lambda: webbrowser.open(REPOSITORY),'link'), gap=14)
         body.addWidget(panel)
         body.addStretch()
 
     def toggle_login(self):
         self.form.setVisible(self.form.isHidden())
+        if self.form.isHidden():
+            self.guide.setting_auth = False
         self.edit_login.setText('管理' if self.form.isHidden() else '收起')
         self.password.clear()
 
@@ -1158,8 +1164,11 @@ class Dashboard(QWidget):
             start()
             self.user.clear()
             self.refresh()
+            from_guide = self.guide.setting_auth
             if not self.form.isHidden():
                 self.toggle_login()
+            if from_guide:
+                self.guide.show_home()
         except Exception as error:
             QMessageBox.warning(self,'设置未完成',type(error).__name__)
         finally:
@@ -1191,6 +1200,7 @@ class Dashboard(QWidget):
         if action:
             self.auto_wifi.setEnabled(False)
             self.connect_btn.setEnabled(False)
+            self.guide.sync_wifi()
             self.notice.setText({'connect':'正在连接…','disconnect':'正在断开…'}.get(action,'正在更新自动重连…'))
             self.notice.show()
         if self.wlan_busy:
@@ -1256,12 +1266,13 @@ class Dashboard(QWidget):
     def set_reconnect(self,checked):
         self.request_wifi('auto' if checked else 'manual')
 
-    def toggle_monitor(self):
-        if monitor.running():
+    def toggle_monitor(self, *, start_only=False):
+        if not start_only and monitor.running():
             monitor.running(stop=True)
         else:
             start()
         self.toggle.setEnabled(False)
+        self.guide.watch.setEnabled(False)
         QTimer.singleShot(1200,self.refresh)
 
     def refresh(self):
@@ -1321,6 +1332,8 @@ class Dashboard(QWidget):
         self.connection.setText(status)
         self.connection.setToolTip('备用站可达' if active and latest.get('backup')=='200' else '')
         account = latest.get('account','—').split('/')[0] if active else '—'
+        if not self.guide.isHidden():
+            account = self.guide.refresh(account)
         self.account.setText(account)
         if self.portal.property('online') != (account=='在线'):
             self.portal.setProperty('online',account=='在线')
@@ -1350,6 +1363,7 @@ class Dashboard(QWidget):
         self.timer.stop()
         self.speed_timer.stop()
         self.query.requestInterruption()
+        self.guide.probe.wait()
         self.query.wait()
         self.check.wait()
         self.reader.wait()
@@ -1388,5 +1402,6 @@ def main():
                 if context.pages[0].evaluate('1 + 1') != 2:
                     sys.exit(1)
         return
+    window.guide.initialize()
     window.show()
     app.exec()

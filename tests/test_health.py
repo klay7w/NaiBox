@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 
 import dashboard
@@ -15,6 +15,7 @@ import campus
 import diagnose
 import health
 import monitor
+import quickstart
 import tray
 
 NOW = int(time.time())
@@ -208,7 +209,10 @@ class DashboardTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(dashboard.Reader,'start'))
         self.enterContext(patch.object(dashboard.WirelessTask,'start'))
-        self.enterContext(patch.object(monitor,'running',return_value=True))
+        self.running = self.enterContext(patch.object(monitor,'running',return_value=True))
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(dashboard,'QSettings',return_value=QSettings(
+            str(self.temp/'settings.ini'),QSettings.IniFormat)))
         self.w = dashboard.Dashboard()
         self.addCleanup(self.w.close)
         self.w.setAttribute(Qt.WA_DontShowOnScreen)
@@ -687,12 +691,112 @@ class DashboardTests(unittest.TestCase):
         self.app.processEvents()
         self.assertIn('v'+dashboard.VERSION, [v.text() for v in w.findChildren(dashboard.QLabel) if v.isVisible()])
         buttons = {b.text().split()[0]: b for b in w.findChildren(QPushButton) if b.isVisible() and b.text()}
-        with patch.object(dashboard.webbrowser, 'open') as visit:
-            buttons['使用帮助'].click()
-            visit.assert_called_once_with('https://github.com/klay7w/NaiBox/blob/main/docs/guide.md')
-            buttons['GitHub'].click()
-            visit.assert_called_with('https://github.com/klay7w/NaiBox')
+        self.assertNotIn('使用帮助',buttons)
         self.assertEqual(w.pages.currentWidget().horizontalScrollBar().maximum(), 0)
+        with patch.object(dashboard.webbrowser, 'open') as visit:
+            buttons['GitHub'].click()
+            buttons['快速上手'].click()
+            visit.assert_called_once_with('https://github.com/klay7w/NaiBox')
+        self.app.processEvents()
+        self.assertEqual(w.pages.currentIndex(),0)
+        self.assertTrue(w.guide.isVisible())
+        self.assertEqual(w.pages.currentWidget().verticalScrollBar().value(),0)
+        self.assertEqual(w.pages.currentWidget().horizontalScrollBar().maximum(), 0)
+
+    def new_guide(self):
+        for module,name in [(monitor,'LOG'),(monitor,'STATUS'),(campus,'PROFILE'),(dashboard.auth,'ENABLED')]:
+            self.enterContext(patch.object(module,name,self.temp/name))
+        self.running.return_value = False
+        self.w.refresh()
+        self.w.guide.initialize()
+        return self.w.guide
+
+    def test_guide_progress_and_reopen(self):
+        w = self.w
+        g = self.new_guide()
+        self.assertTrue(g.isVisible())
+        w.wlan_result(('WLAN','',None),'')
+        self.assertEqual(g.progress.text(),'已完成 0/4')
+        with patch('os.startfile') as settings:
+            g.connect_btn.click()
+            settings.assert_called_once_with('ms-settings:network-wifi')
+        with patch.object(diagnose,'network',return_value=dict(wifi=diagnose.SSID,adapter='WLAN',ip='10.0.0.1')), \
+                patch.object(diagnose,'account',return_value='在线') as check:
+            w.wlan_result(('WLAN',diagnose.SSID,False),'')
+            self.assertEqual(g.progress.text(),'已完成 1/4')
+            self.assertTrue(g.probe.wait(2000))
+            self.app.processEvents()
+            check.assert_called_once_with('10.0.0.1')
+        self.assertEqual(g.progress.text(),'已完成 2/4')
+        with patch.object(dashboard,'start') as start:
+            g.watch.click()
+            start.assert_called_once()
+        self.running.return_value = True
+        w.refresh()
+        self.assertEqual(g.progress.text(),'已完成 3/4')
+        g.reconnect.click()
+        self.assertEqual(w.wlan.action,'auto')
+        self.assertFalse(g.reconnect.isEnabled())
+        w.wlan_result(('WLAN',diagnose.SSID,True),'')
+        self.assertTrue(g.reconnect.isHidden())
+        self.assertEqual(g.progress.text(),'已完成 3/4')
+        g.login.click()
+        self.assertTrue(w.form.isVisible())
+        w.user.setText('sample')
+        w.password.setText('example')
+        with patch.object(dashboard.auth,'save',side_effect=lambda *_:dashboard.auth.ENABLED.touch()):
+            w.save()
+        self.assertEqual(w.pages.currentIndex(),0)
+        self.assertEqual(g.progress.text(),'已完成 4/4')
+        self.assertTrue(g.success.isVisible())
+        self.assertTrue(g.finish.isActive())
+        self.assertEqual(g.finish.interval(),3000)
+        g.finish.timeout.emit()
+        self.assertTrue(g.isHidden())
+        g.initialize()
+        self.assertTrue(g.isHidden())
+        with patch.object(quickstart.AccountProbe,'start'):
+            w.update_data(health.combine([sample(-5)],[],NOW),[],'')
+            g.reopen()
+            self.assertEqual(g.progress.text(),'已完成 3/4')
+            w.update_data(health.combine([sample(0,ts=time.time())],[],time.time()),[],'')
+        self.assertEqual(g.progress.text(),'已完成 4/4')
+        self.assertFalse(g.finish.isActive())
+        w.wlan_result(('WLAN','',True),'')
+        self.assertEqual(g.progress.text(),'已完成 2/4')
+
+    def test_guide_resume_dismiss_and_upgrade(self):
+        w = self.w
+        g = self.new_guide()
+        monitor.LOG.touch()
+        g.hide()
+        g.initialize()
+        self.assertTrue(g.isVisible())
+        next(b for b in g.findChildren(QPushButton) if b.text()=='×').click()
+        g.initialize()
+        self.assertTrue(g.isHidden())
+        w.prefs.clear()
+        g.initialize()
+        self.assertTrue(g.isHidden())
+        g.reopen()
+        self.assertTrue(g.isVisible())
+
+    def test_guide_probe_ignores_changed_wifi(self):
+        w = self.w
+        g = self.new_guide()
+        with patch.object(quickstart.AccountProbe,'start'), patch.object(diagnose,'account') as check:
+            w.wlan_result(('WLAN',diagnose.SSID,True),'')
+            for adapter,ip in [('USB','10.0.0.1'),('WLAN','')]:
+                with patch.object(diagnose,'network',return_value=dict(wifi=diagnose.SSID,adapter=adapter,ip=ip)):
+                    g.probe.run()
+            check.assert_not_called()
+            w.wlan_result(None,'无线状态未知')
+            g.probe.result = '在线'
+            g.checked()
+            self.assertEqual(g.progress.text(),'已完成 0/4')
+            with patch.object(dashboard.webbrowser,'open') as visit:
+                g.portal.click()
+                visit.assert_called_once_with(diagnose.PORTAL)
 
     def test_window_identity(self):
         self.assertEqual(self.w.windowTitle(),'NaiBox-东南大学校园网工具箱')
