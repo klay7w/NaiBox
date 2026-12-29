@@ -8,7 +8,11 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QTabBar, QMenu, QComboBox,
                                QVBoxLayout, QWidget, QToolButton, QToolTip, QSizePolicy)
 
-import health
+from common import health
+from runtime import WINDOWS
+
+TEXT_FONTS = "'Microsoft YaHei UI'" if WINDOWS else "'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'sans-serif'"
+NUMBER_FONT = 'Segoe UI' if WINDOWS else 'Ubuntu'
 
 INK = '#20252d'
 MUTED = '#697382'
@@ -16,8 +20,7 @@ GREEN = '#098461'
 BLUE = '#236be3'
 COLORS = {'green': '#10a577', 'orange': '#db8a23', 'blue': BLUE, 'red': '#df534e'}
 SERIES = [BLUE, '#8b60db', '#dc8520', GREEN, BLUE]
-STYLE = '''
-QWidget { color:#20252d; font:13px 'Microsoft YaHei UI'; }
+STYLE = f'QWidget {{ color:#20252d; font:13px {TEXT_FONTS}; }}' + '''
 QWidget#base { background:#f5f6f8; }
 QFrame#top {background:#fafbfc; border-bottom:1px solid #e6e8ed;}
 QFrame#card {background:white; border:1px solid #e5e8ee; border-radius:13px;}
@@ -342,7 +345,7 @@ class Trend(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        font = QFont('Segoe UI')
+        font = QFont(NUMBER_FONT)
         font.setPixelSize(11)
         p.setFont(font)
         left, top = (3, 4) if self.mini else (40, 13)
@@ -457,7 +460,7 @@ class DailyBars(QWidget):
             p.setBrush(QColor(BLUE if n==peak else '#9ac0fc' if n else '#e3e9f1'))
             p.drawRoundedRect(QRectF((i+.13)*step,45-height,.74*step,height),2,2)
         p.setPen(QColor(MUTED))
-        font = QFont('Segoe UI')
+        font = QFont(NUMBER_FONT)
         font.setPixelSize(11)
         p.setFont(font)
         fmt = '%Y/%m' if self.months else '%m/%d'

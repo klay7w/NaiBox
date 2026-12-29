@@ -1,20 +1,12 @@
 """Windows controls limited to the saved SEU-WLAN profile."""
 import re
 import time
-from typing import NamedTuple
 
-from diagnose import NAME, PROFILE, SSID, adapters, decode, field, missing_ssid, run
+from common import SSID, Wifi
+from windows.probes import NAME, PROFILE, adapters, decode, field, missing_ssid, run
 
 RADIO_OFF = re.compile(r'(?mi)^\s*(?:(?:Radio status|无线电状态|無線電狀態)\s*[:：]\s*)?'
                        r'(?:(?:Hardware|Software) +Off|(?:硬件|软件|硬體|軟體) *(?:关闭|關閉))\s*$')
-
-
-class Wifi(NamedTuple):
-    adapter: str
-    ssid: str
-    auto: bool | None
-    profile: str = ''
-    error: str = ''
 
 
 def wlan(*args):

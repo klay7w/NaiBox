@@ -3,7 +3,7 @@
 <p align="center">东南大学校园网工具箱 · 自动认证、断线重连、网络监测与账单查询</p>
 
 <p align="center">
-  <strong><a href="https://github.com/klay7w/NaiBox/releases/latest/download/NaiBox-windows-x64.zip">下载 Windows 免安装版</a></strong>　·　<a href="docs/guide.md">使用手册</a>　·　<a href="https://github.com/klay7w/NaiBox/issues">反馈问题</a>
+  <strong><a href="https://github.com/klay7w/NaiBox/releases/latest/download/NaiBox-windows-x64.zip">下载 Windows 免安装版</a></strong>　·　<a href="docs/guide.md">使用手册</a>　·　<a href="docs/linux.md">Linux 桌面测试版</a>　·　<a href="https://github.com/klay7w/NaiBox/issues">反馈问题</a>
 </p>
 
 <p align="center">Windows 10 / 11 x64 · 解压即用</p>

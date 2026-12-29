@@ -172,7 +172,7 @@ HINTS = {
     '无线断开': '无线恢复后，还需确认外网是否可达。',
     '连接失败': '检查 Wi-Fi 信号和无线连接设置。',
     '未连接校园网': '等待连接 SEU-WLAN，期间不做主动探测。',
-    '无线状态未知': '未能读取无线连接，请检查 Wi-Fi 开关和 Windows 位置权限。',
+    '无线状态未知': '未能读取无线连接，请检查 Wi-Fi 开关和系统网络权限。',
     '账号离线': '确认离线后才会按设置尝试自动认证。',
     '认证查询超时': '外网可用，暂时查不到账号状态，无需重复登录。',
     '认证待核实': '外网可用，等待校方确认账号状态。',
@@ -186,7 +186,7 @@ def describe(r):
     if 'event' in r:
         title, color = {'8003': ('无线断开', 'red'), '8002': ('连接失败', 'red'),
                         '8001': ('Wi-Fi 连接成功', 'blue')}[r['event']]
-        return title, 'Windows ' + r['event'] + '  ' + (r.get('reason') or ''), color
+        return title, r.get('source', 'Windows ' + r['event']) + '  ' + (r.get('reason') or ''), color
     if 'state' not in r:
         return r['action'], '无线连接' if '自动重连' in r['action'] else '自动认证', 'blue'
     if 'account' not in r:

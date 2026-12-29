@@ -5,11 +5,9 @@ from ipaddress import IPv4Address
 from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import QFrame
 
-import auth
-import campus
-import diagnose
-import monitor
-from widgets import GREEN, INK, MUTED, box, button, icon, label, row, rule
+from common import auth, campus, diagnose, monitor
+from runtime import FROZEN, WINDOWS
+from ui.widgets import GREEN, INK, MUTED, box, button, icon, label, row, rule
 
 
 class AccountProbe(QThread):
@@ -66,6 +64,13 @@ class QuickStart(QFrame):
             content.addWidget(label(title,13,INK,True))
             hint = label('',12,MUTED,wrap=True)
             content.addWidget(hint)
+            if not WINDOWS and self.login in actions:
+                install = ('在解压目录运行\n./setup.sh' if FROZEN else
+                           '在虚拟环境中运行\npython -m playwright install --no-shell chromium')
+                note = label('自动认证和账户查询需要 Chrome 或 Chromium。若未安装或无法启动，请先手动认证联网，再'
+                             + install, 12, MUTED, wrap=True)
+                note.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+                content.addWidget(note)
             row(content,*actions,None,gap=14)
             self.steps.append((mark,hint))
         self.success = label('全部设置完成！',13,GREEN,True)
@@ -144,23 +149,25 @@ class QuickStart(QFrame):
         self.login.setText('开启自动认证' if w.remove.isEnabled() else '设置自动认证')
         first = '选择「连接」接入 SEU-WLAN。'
         if w.wifi_unknown:
-            first = '无线状态未知，请检查 Windows 的 Wi-Fi 设置。'
+            first = '无线状态未知，请检查系统的 Wi-Fi 设置。'
         elif not w.wifi:
             first = '正在检测无线连接…'
         elif w.wifi[2] is None:
-            first = '请在 Windows 中开启 Wi-Fi 并连接 SEU-WLAN。'
+            first = '请在系统中开启 Wi-Fi 并连接 SEU-WLAN。'
         hints = [
             '已连接 SEU-WLAN' if connected else first,
             '校园网账号已在线' if account == '在线' else '使用校园网账号登录学校认证页面。',
             '关闭窗口后仍会监测，点击托盘图标可重新打开。' if w.running else '持续记录网络质量，关闭窗口后仍会运行。',
             'Wi-Fi 断开时自动重连，账号掉线后自动登录。',
         ]
+        if not WINDOWS and account != '在线':
+            hints[1] = '点击「手动认证」，用系统默认浏览器登录校园网。'
         if auto and login:
             hints[3] = '自动重连与认证已开启。'
         elif auto:
             hints[3] = '自动重连已开启。开启自动认证后，账号掉线时可自动登录。'
         elif login and not w.auto_wifi.isEnabled():
-            hints[3] = '自动认证已开启。请先在 Windows 中连接一次 SEU-WLAN，再开启自动重连。'
+            hints[3] = '自动认证已开启。请先在系统中连接一次 SEU-WLAN，再开启自动重连。'
         elif login:
             hints[3] = '自动认证已开启。开启自动重连后，Wi-Fi 断开时可自动连接。'
         if login and w.pause.text():

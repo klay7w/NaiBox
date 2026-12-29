@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import os
 import runpy
 import sys
@@ -9,30 +10,35 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
-import win32cred
 from playwright.sync_api import Route
 
-import auth
-import campus
-import diagnose as net
-import monitor
+from backend import probes, tray, wireless
+from common import auth, campus, diagnose as net, monitor
 import runtime
-import tray
-import wireless
+
+windows = unittest.skipUnless(runtime.WINDOWS, 'Windows API')
 
 
 class LaunchTests(unittest.TestCase):
+    @windows
     def test_source_layout_preserves_local_state(self):
-        root = Path(__file__).resolve().parents[1]
+        root = Path(__file__).resolve().parents[2]
         self.assertEqual(runtime.DATA, root)
         self.assertEqual(monitor.LOG, root / 'diagnosis.jsonl')
         self.assertEqual(auth.ENABLED, root / 'auto.enabled')
         self.assertEqual(tray.ICON, root / 'assets' / 'NaiBox.ico')
         self.assertTrue(tray.ICON.is_file())
         for command, script in [(runtime.PANEL, 'control.pyw'), (runtime.MONITOR, 'monitor.py')]:
-            self.assertEqual(Path(command[-1]), root / 'src' / script)
+            self.assertEqual(Path(command[-1]), (root / 'desktop' if script == 'control.pyw' else root) / 'src' / script)
             self.assertTrue(Path(command[-1]).is_file())
+        with patch.object(sys, 'argv', ['monitor.py']), patch.object(monitor, 'main') as main:
+            runpy.run_path(runtime.MONITOR[-1], run_name='__main__')
+            main.assert_called_once_with()
+        with patch.object(sys, 'argv', ['control.pyw', '--monitor']), patch.object(monitor, 'main') as main:
+            runpy.run_path(str(root / 'src' / 'control.pyw'), run_name='__main__')
+            main.assert_called_once_with()
 
+    @windows
     def test_packaged_launch_uses_exe_and_local_data(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder), \
                 patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', 'D:/应用 程序/NaiBox.exe'):
@@ -51,6 +57,7 @@ class LaunchTests(unittest.TestCase):
             main.assert_called_once_with()
 
 
+@windows
 class WirelessTests(unittest.TestCase):
     def test_builtin_wifi_with_localized_output(self):
         for encoding, model in [('utf-8', 'Intel(R) Wi-Fi 6E AX211 160MHz'),
@@ -63,7 +70,7 @@ class WirelessTests(unittest.TestCase):
             with self.subTest(encoding=encoding), patch.object(wireless,'run',side_effect=[interface,saved]) as run:
                 self.assertEqual(wireless.status(),wireless.Wifi('校園 Wi-Fi',net.SSID,True,'宿舍'))
                 self.assertEqual(run.call_args.args[-2:],('name=宿舍','interface=校園 Wi-Fi'))
-            with self.subTest(model=model), patch.object(net,'run',side_effect=[interface,cfg]) as run:
+            with self.subTest(model=model), patch.object(probes,'run',side_effect=[interface,cfg]) as run:
                 data = net.network(details=True)
                 self.assertEqual((data['model'],data['ip'],data['gateway']),(model,'10.0.0.1','10.0.0.254'))
                 self.assertEqual(run.call_args.args[-1],'name=校園 Wi-Fi')
@@ -114,19 +121,19 @@ class WirelessTests(unittest.TestCase):
         for code,raw in [(28,b''),(5,b'Access is denied.'),(0,b'GUID : test\nSSID : SEU-WLAN'),
                          (0,b'Name : Wi-Fi\n State : connected'),(0,b'There is no wireless interface')]:
             reply = SimpleNamespace(returncode=code,stdout=raw)
-            with self.subTest(raw=raw), patch.object(net,'run',return_value=reply):
+            with self.subTest(raw=raw), patch.object(probes,'run',return_value=reply):
                 self.assertEqual(net.sample()['state'],'无线状态未知')
                 self.assertEqual(net.checkup('网络体检')[0][1],'无线状态未知')
-        with patch.object(net,'run',return_value=SimpleNamespace(returncode=0,stdout=b'Name : Wi-Fi\n State : disconnected')):
+        with patch.object(probes,'run',return_value=SimpleNamespace(returncode=0,stdout=b'Name : Wi-Fi\n State : disconnected')):
             self.assertEqual(net.sample()['state'],'未连接 SEU-WLAN')
 
     def test_unrecognized_ipv4_output_is_not_a_stalled_link(self):
         interface = SimpleNamespace(returncode=0,stdout=b'Name : Wi-Fi\n SSID : SEU-WLAN')
         cfg = SimpleNamespace(returncode=0,stdout=b'Unexpected output')
-        with patch.object(net,'run',side_effect=[interface,cfg]), self.assertRaises(RuntimeError):
+        with patch.object(probes,'run',side_effect=[interface,cfg]), self.assertRaises(RuntimeError):
             net.sample()
         cfg.stdout = b'DHCP enabled : Yes'
-        with patch.object(net,'run',side_effect=[interface,cfg]):
+        with patch.object(probes,'run',side_effect=[interface,cfg]):
             self.assertTrue(monitor.stalled(net.sample()))
 
     def test_active_profile_name_and_ssid_are_both_checked(self):
@@ -210,15 +217,95 @@ class WirelessTests(unittest.TestCase):
     def test_panel_and_monitor_choose_same_adapter(self):
         raw = 'Name : Wi-Fi\n SSID : Other\nName : WLAN 3\n SSID : SEU-WLAN\n Signal : 80%'
         config = SimpleNamespace(returncode=0, stdout=b'IP Address : 10.0.0.1')
-        with patch.object(net, 'run', side_effect=[SimpleNamespace(returncode=0, stdout=raw.encode()), config]):
+        with patch.object(probes, 'run', side_effect=[SimpleNamespace(returncode=0, stdout=raw.encode()), config]):
             data = net.network()
         profile = 'Name : SEU-WLAN\n SSID name : "SEU-WLAN"\n Connection mode : Connect automatically'
         with patch.object(wireless, 'wlan', side_effect=[raw, profile]):
             self.assertEqual(wireless.status(), wireless.Wifi(data['adapter'], data['wifi'], True, net.SSID))
         self.assertEqual((data['adapter'], data['signal']), ('WLAN 3', '80%'))
-        with patch.object(net, 'run', return_value=SimpleNamespace(returncode=0, stdout=raw.split('Name : WLAN')[0].encode())):
+        with patch.object(probes, 'run', return_value=SimpleNamespace(returncode=0, stdout=raw.split('Name : WLAN')[0].encode())):
             self.assertEqual(net.network(), {'wifi': '其他网络'})
 
+    def test_failed_config_read_is_not_missing_ip(self):
+        interface = SimpleNamespace(returncode=0,stdout=b'Name : WLAN 3\n SSID : SEU-WLAN')
+        with patch.object(probes, 'run', side_effect=[interface, SimpleNamespace(returncode=28)]):
+            with self.assertRaises(RuntimeError):
+                net.sample()
+
+    def test_read_mode(self):
+        profile = '名称 : SEU-WLAN\n SSID 名称 :“SEU-WLAN”\n'
+        for text,expected in [('连接模式 : 自动连接',True),('Connection mode : Connect manually',False),('',None)]:
+            with patch.object(wireless,'wlan',side_effect=['名称 : WLAN 3\n SSID : SEU-WLAN',profile+text]):
+                self.assertEqual(wireless.status()[:3],('WLAN 3',net.SSID,expected))
+
+    def test_do_not_disconnect_another_network(self):
+        state = wireless.Wifi('Wi-Fi',net.SSID,True,net.SSID)
+        with patch.object(wireless,'status',return_value=state._replace(ssid='Other')), patch.object(wireless,'wlan') as wlan:
+            with self.assertRaises(RuntimeError):
+                wireless.change('disconnect',state)
+            wlan.assert_not_called()
+
+    def test_profile_and_adapter_scoping(self):
+        for action,before,after,command in [
+            ('manual',(net.SSID,True),(net.SSID,False),('set','profileparameter','name=SEU-WLAN','interface=WLAN 3','connectionmode=manual')),
+            ('disconnect',(net.SSID,True),('',True),('disconnect','interface=WLAN 3')),
+            ('connect',('',True),(net.SSID,True),('connect','name=SEU-WLAN','ssid=SEU-WLAN','interface=WLAN 3'))]:
+            states = [wireless.Wifi('WLAN 3',*before,net.SSID),wireless.Wifi('WLAN 3',*after,net.SSID)]
+            with patch.object(wireless,'status',side_effect=states), patch.object(wireless,'wlan') as wlan, patch.object(wireless.time,'sleep'):
+                self.assertEqual(wireless.change(action,states[0]),states[1])
+                wlan.assert_called_once_with(*command)
+
+    def test_utf8_and_oem_netsh_output_are_both_decoded(self):
+        interface = (
+            '系统上有 1 个接口:\r\n\r\n'
+            '    名称 : WLAN 3\r\n'
+            '    说明 : Wi-Fi Adapter\r\n'
+            '    SSID : SEU-WLAN\r\n'
+            '    AP BSSID : 00:11:22:33:44:55\r\n'
+            '    波段 : 5 GHz\r\n'
+            '    通道 : 44\r\n'
+            '    信号 : 91%\r\n'
+            '    配置文件 : SEU-WLAN\r\n'
+        )
+        profile = '    名称 : SEU-WLAN\r\n        连接模式 : 手动连接\r\n    SSID 名称 :“SEU-WLAN”\r\n'
+        ipv4 = '    DHCP 已启用: 是\r\n    IP 地址: 10.0.0.2\r\n    默认网关: 10.0.0.1\r\n'
+        encodings = ['utf-8', 'utf-8-sig']
+        try:
+            interface.encode('oem')
+            encodings.append('oem')
+        except UnicodeEncodeError:
+            pass
+        for encoding in encodings:
+            with self.subTest(encoding=encoding):
+                iface_reply = SimpleNamespace(returncode=0, stdout=interface.encode(encoding))
+                ipv4_reply = SimpleNamespace(returncode=0, stdout=ipv4.encode(encoding))
+                prof_reply = SimpleNamespace(returncode=0, stdout=profile.encode(encoding))
+                with patch.object(probes, 'run', side_effect=[iface_reply, ipv4_reply]):
+                    data = net.network(details=True)
+                self.assertEqual(
+                    (data['adapter'], data['wifi'], data['band'], data['channel'], data['ip'], data['gateway']),
+                    ('WLAN 3', net.SSID, '5 GHz', '44', '10.0.0.2', '10.0.0.1'),
+                )
+                with patch.object(wireless, 'run', side_effect=[iface_reply, prof_reply]):
+                    self.assertEqual(wireless.status(), wireless.Wifi('WLAN 3', net.SSID, False, net.SSID))
+        # Non-UTF-8 bytes fall back to OEM decoding on every Windows locale.
+        non_utf8 = b'Name : WLAN 3\r\nSSID : SEU-WLAN\r\nDescription : Card \x80\r\nBand : 5 GHz\r\n'
+        self.assertIn('Name : WLAN 3', probes.decode(non_utf8))
+
+    def test_utf8_netsh_error_messages_are_recognized(self):
+        interface = SimpleNamespace(returncode=0, stdout='名称 : WLAN 3'.encode('utf-8'))
+        for code, text, reason in [
+            (1, '接口 "WLAN 3" 上不存在配置文件 "*"。'.encode('utf-8'), '未保存'),
+            (1, '位置权限被拒绝。'.encode('utf-8'), '权限'),
+        ]:
+            reply = SimpleNamespace(returncode=code, stdout=text)
+            with self.subTest(reason=reason), patch.object(wireless, 'run', side_effect=[interface, reply]):
+                state = wireless.status()
+                self.assertIsNone(state.auto)
+                self.assertIn(reason, state.error)
+
+
+class RecoveryTests(unittest.TestCase):
     def test_recover_stalled_link(self):
         recovery = monitor.LinkRecovery()
         failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='10.0.0.1', ping='无响应',
@@ -276,86 +363,9 @@ class WirelessTests(unittest.TestCase):
             self.assertEqual(change.call_args_list, [call('disconnect', connected),
                              call('connect', disconnected), call('connect', disconnected)])
 
-    def test_failed_config_read_is_not_missing_ip(self):
-        interface = SimpleNamespace(returncode=0,stdout=b'Name : WLAN 3\n SSID : SEU-WLAN')
-        with patch.object(net, 'run', side_effect=[interface, SimpleNamespace(returncode=28)]):
-            with self.assertRaises(RuntimeError):
-                net.sample()
-
-    def test_read_mode(self):
-        profile = '名称 : SEU-WLAN\n SSID 名称 :“SEU-WLAN”\n'
-        for text,expected in [('连接模式 : 自动连接',True),('Connection mode : Connect manually',False),('',None)]:
-            with patch.object(wireless,'wlan',side_effect=['名称 : WLAN 3\n SSID : SEU-WLAN',profile+text]):
-                self.assertEqual(wireless.status()[:3],('WLAN 3',net.SSID,expected))
-
-    def test_do_not_disconnect_another_network(self):
-        state = wireless.Wifi('Wi-Fi',net.SSID,True,net.SSID)
-        with patch.object(wireless,'status',return_value=state._replace(ssid='Other')), patch.object(wireless,'wlan') as wlan:
-            with self.assertRaises(RuntimeError):
-                wireless.change('disconnect',state)
-            wlan.assert_not_called()
-
-    def test_profile_and_adapter_scoping(self):
-        for action,before,after,command in [
-            ('manual',(net.SSID,True),(net.SSID,False),('set','profileparameter','name=SEU-WLAN','interface=WLAN 3','connectionmode=manual')),
-            ('disconnect',(net.SSID,True),('',True),('disconnect','interface=WLAN 3')),
-            ('connect',('',True),(net.SSID,True),('connect','name=SEU-WLAN','ssid=SEU-WLAN','interface=WLAN 3'))]:
-            states = [wireless.Wifi('WLAN 3',*before,net.SSID),wireless.Wifi('WLAN 3',*after,net.SSID)]
-            with patch.object(wireless,'status',side_effect=states), patch.object(wireless,'wlan') as wlan, patch.object(wireless.time,'sleep'):
-                self.assertEqual(wireless.change(action,states[0]),states[1])
-                wlan.assert_called_once_with(*command)
-
-    def test_utf8_and_oem_netsh_output_are_both_decoded(self):
-        interface = (
-            '系统上有 1 个接口:\r\n\r\n'
-            '    名称 : WLAN 3\r\n'
-            '    说明 : Wi-Fi Adapter\r\n'
-            '    SSID : SEU-WLAN\r\n'
-            '    AP BSSID : 00:11:22:33:44:55\r\n'
-            '    波段 : 5 GHz\r\n'
-            '    通道 : 44\r\n'
-            '    信号 : 91%\r\n'
-            '    配置文件 : SEU-WLAN\r\n'
-        )
-        profile = '    名称 : SEU-WLAN\r\n        连接模式 : 手动连接\r\n    SSID 名称 :“SEU-WLAN”\r\n'
-        ipv4 = '    DHCP 已启用: 是\r\n    IP 地址: 10.0.0.2\r\n    默认网关: 10.0.0.1\r\n'
-        encodings = ['utf-8', 'utf-8-sig']
-        try:
-            interface.encode('oem')
-            encodings.append('oem')
-        except UnicodeEncodeError:
-            pass
-        for encoding in encodings:
-            with self.subTest(encoding=encoding):
-                iface_reply = SimpleNamespace(returncode=0, stdout=interface.encode(encoding))
-                ipv4_reply = SimpleNamespace(returncode=0, stdout=ipv4.encode(encoding))
-                prof_reply = SimpleNamespace(returncode=0, stdout=profile.encode(encoding))
-                with patch.object(net, 'run', side_effect=[iface_reply, ipv4_reply]):
-                    data = net.network(details=True)
-                self.assertEqual(
-                    (data['adapter'], data['wifi'], data['band'], data['channel'], data['ip'], data['gateway']),
-                    ('WLAN 3', net.SSID, '5 GHz', '44', '10.0.0.2', '10.0.0.1'),
-                )
-                with patch.object(wireless, 'run', side_effect=[iface_reply, prof_reply]):
-                    self.assertEqual(wireless.status(), wireless.Wifi('WLAN 3', net.SSID, False, net.SSID))
-        # Non-UTF-8 bytes fall back to OEM decoding on every Windows locale.
-        non_utf8 = b'Name : WLAN 3\r\nSSID : SEU-WLAN\r\nDescription : Card \x80\r\nBand : 5 GHz\r\n'
-        self.assertIn('Name : WLAN 3', net.decode(non_utf8))
-
-    def test_utf8_netsh_error_messages_are_recognized(self):
-        interface = SimpleNamespace(returncode=0, stdout='名称 : WLAN 3'.encode('utf-8'))
-        for code, text, reason in [
-            (1, '接口 "WLAN 3" 上不存在配置文件 "*"。'.encode('utf-8'), '未保存'),
-            (1, '位置权限被拒绝。'.encode('utf-8'), '权限'),
-        ]:
-            reply = SimpleNamespace(returncode=code, stdout=text)
-            with self.subTest(reason=reason), patch.object(wireless, 'run', side_effect=[interface, reply]):
-                state = wireless.status()
-                self.assertIsNone(state.auto)
-                self.assertIn(reason, state.error)
-
 
 class TrayTests(unittest.TestCase):
+    @windows
     def test_reopen_panel_from_tray(self):
         with patch.object(tray.gui, 'FindWindow', return_value=0), patch.object(tray.subprocess, 'Popen') as launch:
             tray.open_panel()
@@ -372,6 +382,7 @@ class TrayTests(unittest.TestCase):
         self.assertIn('采样超时', tray.describe(data, now + timedelta(seconds=46)))
         self.assertIn('未连接', tray.describe(dict(state='未连接', time=now.isoformat()), now))
 
+    @windows
     def test_reuse_minimized_panel(self):
         with patch.object(tray.gui, 'FindWindow', return_value=42), patch.object(
                 tray.gui, 'IsIconic', return_value=True), patch.object(
@@ -385,9 +396,11 @@ class Tests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
         for module, name in [(auth, 'ENABLED'), (auth, 'PAUSED'), (monitor, 'LAST')]:
-            self.enterContext(patch.object(module, name, Path(temp.name) / name))
-        self.enterContext(patch.object(auth, 'TARGET', 'SEU-Test-' + uuid.uuid4().hex))
+            stack.enter_context(patch.object(module, name, Path(temp.name) / name))
+        stack.enter_context(patch.object(auth, 'TARGET', 'SEU-Test-' + uuid.uuid4().hex))
         auth.ENABLED.touch()
         self.data = dict(ip='10.0.0.1', wifi=net.SSID, account='离线', ping='2ms',
                          external='疑似门户/302', campus='200', backup='curl-28')
@@ -455,8 +468,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(monitor.eligible(self.data,self.data))
         auth.set_enabled(True)
         self.assertTrue(auth.ENABLED.exists())
-        cred = win32cred.CredRead(auth.TARGET, 1, 0)
-        self.assertEqual(cred['CredentialBlob'].decode('utf-16-le'), '临时test')
+        self.assertEqual(auth.credentials.read(auth.TARGET), ('sample', '临时test'))
 
     def test_self_service_remembers_device(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(campus,'PROFILE',Path(folder)/'test-profile'), \
@@ -527,7 +539,7 @@ class Tests(unittest.TestCase):
                 <tbody><tr><td>00:01:02:03:04:05</td><td>PC</td></tr></tbody></table>''',
         }
         with auth.sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(**runtime.browser_options(pw))
             page = browser.new_page()
             online = [dict(mac='00:01:02:03:04:05',terminalType='Windows',hostName='PC',loginTime='2026-12-01 10:11:12')]
             def respond(route):
@@ -584,8 +596,7 @@ class Tests(unittest.TestCase):
         with patch.object(Route, 'fetch', fetch), patch.object(Route, 'fulfill', serve), \
                 patch.object(net, 'network', return_value=dict(self.data,adapter='Wi-Fi')), \
                 patch.object(net, 'account', side_effect=['离线', '在线']), \
-                patch.object(win32cred, 'CredRead', return_value={'UserName':'test',
-                             'CredentialBlob':'test'.encode('utf-16-le')}) as cred:
+                patch.object(auth.credentials, 'read', return_value=('test', 'test')) as cred:
             self.assertEqual(auth.login(self.data['ip'],adapter='WLAN 3'), '状态变化，取消登录')
             cred.assert_not_called()
             self.assertEqual(auth.login(self.data['ip'],adapter='Wi-Fi'), '校方已确认在线')

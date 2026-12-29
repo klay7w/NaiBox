@@ -2,34 +2,18 @@
 from datetime import datetime
 import subprocess
 import time
+from threading import Thread
 
 import win32api
 import win32con as c
 import win32event
 import win32gui as gui
 
-from health import display_units
+from common.tooltip import TITLE, describe
 from runtime import ICON, PANEL
 
-TITLE = 'NaiBox-东南大学校园网工具箱'
 CLASS = 'SEU_WLAN_Tray_v1'
 CALLBACK = c.WM_APP + 1
-
-
-def describe(data, now, *, details=False):
-    if not data:
-        return 'SEU-WLAN · 正在检测'
-    stamp = datetime.fromisoformat(data['time'])
-    state = '采样超时，请检查监测' if (now - stamp).total_seconds() > 45 else data['state']
-    if not details:
-        return 'SEU-WLAN · ' + state.split('，')[0]
-    lines = [f"SEU-WLAN · {state}  {stamp:%H:%M:%S}"]
-    if 'signal' in data:
-        lines.append(f"信号 {display_units(data['signal'] or '—')}    网关 {display_units(data.get('ping') or '—')}")
-    if 'account' in data:
-        external = '备用站可达' if data.get('backup') == '200' else data.get('external', '—')
-        lines.append(f"认证 {data['account']}    外网 {external}")
-    return '\n'.join(lines)[:127]
 
 
 def foreground(hwnd):
@@ -68,6 +52,12 @@ def popup(hwnd, tip, log):
         open_panel()
     elif choice == 2:
         subprocess.Popen(['notepad.exe', str(log)])
+
+
+def start(stop, log, latest):
+    icon = Thread(target=run, args=(stop, log, latest), daemon=True)
+    icon.start()
+    return icon
 
 
 def run(stop, log, latest):

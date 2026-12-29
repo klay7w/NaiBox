@@ -5,7 +5,7 @@ from urllib.parse import urljoin, urlsplit
 from playwright.sync_api import sync_playwright, Error, TimeoutError
 from PySide6.QtCore import QThread, Signal
 
-from runtime import CHANNEL, PROFILE
+from runtime import CHANNEL, PROFILE, WINDOWS, browser_options
 
 SERVICE = 'https://selfservice.seu.edu.cn/Self/'
 DASHBOARD = SERVICE + 'dashboard'
@@ -14,7 +14,7 @@ LISTS = {'在线': DASHBOARD+'/getOnlineList', '绑定': SERVICE+'service/getMac
 
 
 def open_profile(pw, *, headless=False):
-    return pw.chromium.launch_persistent_context(PROFILE,channel=CHANNEL,headless=headless,timeout=12000,
+    return pw.chromium.launch_persistent_context(PROFILE, **browser_options(pw), headless=headless, timeout=12000,
                                                 args=['--no-proxy-server'],accept_downloads=False)
 
 
@@ -197,6 +197,9 @@ class Query(QThread):
             self.done.emit(None,str(error))
         except Error:
             if page is None:
-                self.done.emit(None,'浏览器启动失败，请检查 Microsoft Edge' if CHANNEL else '浏览器启动失败，请安装 Chromium')
+                hint = '请检查 Microsoft Edge' if CHANNEL else '请安装 Chromium'
+                if not WINDOWS:
+                    hint = '请检查 Chrome 或 Chromium，使用压缩包时可在解压目录运行 ./setup.sh'
+                self.done.emit(None, '浏览器启动失败，' + hint)
             else:
                 self.done.emit(None,'已取消查询' if page.is_closed() else '查询中断，请重试')

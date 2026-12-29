@@ -1,70 +1,37 @@
-"""SEU-WLAN Windows control panel."""
+"""SEU-WLAN desktop control panel."""
 import hashlib
 from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from html import escape
-import os
 from pathlib import Path
 from statistics import median
-import subprocess
 import sys
 import time
-import winreg
 import webbrowser
 
-import pywintypes
-import pythoncom
-from win32com.propsys import propsys, pscon
-from win32com.shell import shell
 from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings
 from PySide6.QtGui import QIcon, QPalette, QColor, QCursor
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QToolTip, QListWidgetItem,
                                QInputDialog, QDialog, QFileDialog,
                                QListWidget, QMessageBox, QScrollArea, QStackedWidget, QWidget, QProgressBar, QSizePolicy)
 
-import auth
-import campus
-import diagnose
-import health
-import monitor
-import tray
-import wireless
-from quickstart import QuickStart
-from runtime import MONITOR, PANEL, VERSION
-from widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE,
+from backend import system, tray, wireless
+from common import auth, campus, diagnose, health, monitor
+from ui.quickstart import QuickStart
+from runtime import VERSION, WINDOWS
+from ui.widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE, NUMBER_FONT, TEXT_FONTS,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
 
-STARTUP = subprocess.list2cmdline(MONITOR)
-RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
-KEY = 'SEU_WLAN_Monitor'
-APP_ID = 'SEU.WLAN.NetworkAssistant'
 REPOSITORY = 'https://github.com/klay7w/NaiBox'
 DAYS = (7, 14, 30)
 DAY_LABELS = [f'近 {day} 天' for day in DAYS]
-
-
-def taskbar_icon(window):
-    # Tell Explorer how to display and reopen this window independently of pythonw.exe.
-    store = propsys.SHGetPropertyStoreForWindow(int(window.winId()),propsys.IID_IPropertyStore)
-    properties = {
-        pscon.PKEY_AppUserModel_RelaunchCommand: subprocess.list2cmdline(PANEL),
-        pscon.PKEY_AppUserModel_RelaunchDisplayNameResource: tray.TITLE,
-        pscon.PKEY_AppUserModel_RelaunchIconResource: str(tray.ICON)+',0',
-        pscon.PKEY_AppUserModel_ID: APP_ID,
-    }
-    for key,value in properties.items():
-        store.SetValue(key,propsys.PROPVARIANTType(value,pythoncom.VT_LPWSTR))
-
-    def clear():
-        for key in properties:
-            store.SetValue(key,propsys.PROPVARIANTType(None,pythoncom.VT_EMPTY))
-    QApplication.instance().aboutToQuit.connect(clear)
+DOT = '●' if WINDOWS else '•'
 
 
 def start():
     if not monitor.running():
-        subprocess.Popen(MONITOR, creationflags=subprocess.CREATE_NO_WINDOW)
+        system.start()
 
 
 def since(days):
@@ -97,7 +64,7 @@ class Reader(QThread):
             try:
                 self.wifi = diagnose.wlan_events(now-30*health.DAY)
                 self.warning = ''
-            except pywintypes.error:
+            except system.EventError:
                 self.warning = '系统事件不可用，仅显示助手记录'
             self.checked = now
         try:
@@ -135,7 +102,10 @@ class Check(QThread):
 
 def number(text='—', size=20):
     w = label(text)
-    w.setStyleSheet(f"font:600 {size}px 'Segoe UI', 'Microsoft YaHei UI'; color:{INK};")
+    if not WINDOWS:
+        # Keep numeric rows at the Segoe UI line height even with shorter Linux fonts.
+        w.setMinimumHeight(round(size * 1.35))
+    w.setStyleSheet(f"font:600 {size}px '{NUMBER_FONT}', {TEXT_FONTS}; color:{INK};")
     return w
 
 
@@ -317,7 +287,7 @@ class Dashboard(QWidget):
         self.navigate(0)
         footer = box(horizontal=True, gap=6)
         footer.setContentsMargins(18,3,16,10)
-        self.dot, self.stamp = label('●',11), label('',12,MUTED)
+        self.dot, self.stamp = label(DOT,11), label('',12,MUTED)
         self.toggle = Switch('后台监测',self.toggle_monitor)
         footer.addWidget(self.dot)
         footer.addWidget(self.stamp)
@@ -461,7 +431,7 @@ class Dashboard(QWidget):
         for i in range(3):
             b = button('',lambda checked=False,i=i:self.open_activity(i),'activity')
             line = box(b,horizontal=True,gap=8)
-            dot, name, detail, stamp = label('●',10),label(),label('',12,MUTED),label('',12,MUTED)
+            dot, name, detail, stamp = label(DOT,10),label(),label('',12,MUTED),label('',12,MUTED)
             for item in (dot, name, detail):
                 line.addWidget(item)
             line.addStretch()
@@ -1112,24 +1082,23 @@ class Dashboard(QWidget):
             login.addWidget(w)
         login.addWidget(button('保存并启用自动认证',self.save,'primary'))
         self.remove = button('停用并删除凭据',self.forget,'link')
-        row(login,label('Windows 凭据管理器',12,MUTED),None,self.remove)
+        row(login,label(system.KEYSTORE,12,MUTED),None,self.remove)
         body.addWidget(panel)
         panel, options = card()
         options.addWidget(label('通用',14,INK,True))
         startup = Switch('登录后启动监测',self.autostart)
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN) as key:
-                startup.setChecked(winreg.QueryValueEx(key,KEY)[0] == STARTUP)
-        except FileNotFoundError:
+            startup.setChecked(system.startup_enabled())
+        except (OSError, UnicodeError):
             pass
-        row(options,label('登录 Windows 后启动监测'),None,startup)
+        row(options,label('登录后启动监测'),None,startup)
         rule(options)
         self.unit = Picker(['MB/s','Mbps'])
         self.unit.setCurrentText(self.prefs.value('unit','MB/s'))
         self.unit.currentTextChanged.connect(lambda u:self.prefs.setValue('unit',u))
         row(options,label('实时网速单位'),None,self.unit)
         rule(options)
-        row(options,label('诊断日志'),None,button('打开  ↗',lambda: subprocess.Popen(['notepad.exe',str(monitor.LOG)]),'link'))
+        row(options,label('诊断日志'),None,button('打开  ↗',lambda: system.open_log(monitor.LOG),'link'))
         body.addWidget(panel)
         panel, about = card()
         row(about, label('NaiBox',14,INK,True), label('v'+VERSION,12,MUTED), None,
@@ -1146,14 +1115,11 @@ class Dashboard(QWidget):
         self.password.clear()
 
     def autostart(self, checked):
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-            if checked:
-                winreg.SetValueEx(key,KEY,0,winreg.REG_SZ,STARTUP)
-            else:
-                try:
-                    winreg.DeleteValue(key,KEY)
-                except FileNotFoundError:
-                    pass
+        try:
+            system.autostart(checked)
+        except OSError:
+            self.sender().setChecked(not checked)
+            QMessageBox.warning(self,'设置未完成','无法更新登录后启动设置。')
 
     def save(self):
         if not self.user.text().strip() or not self.password.text():
@@ -1169,15 +1135,20 @@ class Dashboard(QWidget):
                 self.toggle_login()
             if from_guide:
                 self.guide.show_home()
+        except RuntimeError as error:
+            QMessageBox.warning(self,'设置未完成',type(error).__name__ if WINDOWS else str(error))
         except Exception as error:
             QMessageBox.warning(self,'设置未完成',type(error).__name__)
         finally:
             self.password.clear()
 
     def forget(self):
-        if QMessageBox.question(self,'停用自动认证','删除本程序保存的 Windows 凭据？诊断仍会继续。',
+        if QMessageBox.question(self,'停用自动认证','删除本程序保存的凭据？诊断仍会继续。',
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
-            auth.forget()
+            try:
+                auth.forget()
+            except RuntimeError as error:
+                QMessageBox.warning(self,'未能删除凭据',str(error))
             self.refresh()
 
     def set_auth(self, enabled):
@@ -1231,7 +1202,8 @@ class Dashboard(QWidget):
         self.wifi_unknown = data is None
         connected = bool(data and data[1]==diagnose.SSID)
         setup = not data or data[2] is None
-        self.connect_btn.setText('断开' if connected else 'Wi-Fi 设置 ↗' if setup else '连接')
+        can_disconnect = connected and (WINDOWS or not setup)
+        self.connect_btn.setText('断开' if can_disconnect else 'Wi-Fi 设置 ↗' if setup else '连接')
         self.connect_btn.setEnabled(True)
         self.auto_wifi.setChecked(bool(data and data[2]))
         self.auto_wifi.setEnabled(bool(data and data[2] is not None))
@@ -1246,11 +1218,11 @@ class Dashboard(QWidget):
 
     def connect_wifi(self):
         expected = self.wifi
-        if not expected or (expected[1] != diagnose.SSID and expected[2] is None):
+        if not expected or (expected[2] is None and (not WINDOWS or expected[1] != diagnose.SSID)):
             try:
-                os.startfile('ms-settings:network-wifi')
+                system.open_wifi()
             except OSError:
-                self.notice.setText('请打开 Windows 设置 → 网络和 Internet → Wi-Fi')
+                self.notice.setText(system.WIFI_HINT)
                 self.notice.show()
             return
         current = expected[1]
@@ -1373,11 +1345,13 @@ class Dashboard(QWidget):
 
 def main():
     smoke = '--smoke-test' in sys.argv
-    if not smoke and tray.gui.FindWindow(None,tray.TITLE):
-        tray.open_panel()
+    if WINDOWS and not system.prepare(smoke):
         return
-    shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     app = QApplication(sys.argv)
+    if not WINDOWS and not smoke:
+        server = system.panel_server(app)
+        if server is None:
+            return
     app.setApplicationName(tray.TITLE)
     app.setApplicationVersion(VERSION)
     app.setWindowIcon(QIcon(str(tray.ICON)))
@@ -1390,7 +1364,10 @@ def main():
     app.setPalette(palette)
     app.setStyleSheet(STYLE)
     window = Dashboard()
-    taskbar_icon(window)
+    if WINDOWS:
+        system.taskbar_icon(window)
+    elif not smoke:
+        system.watch_panel(server, window)
     if smoke:
         from tempfile import TemporaryDirectory
         window.close()

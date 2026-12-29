@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" "%~dp0src\control.pyw"
+    start "" ".venv\Scripts\pythonw.exe" "%~dp0desktop\src\control.pyw"
 ) else (
-    start "" pythonw.exe "%~dp0src\control.pyw"
+    start "" pythonw.exe "%~dp0desktop\src\control.pyw"
 )

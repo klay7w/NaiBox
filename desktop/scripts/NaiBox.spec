@@ -2,9 +2,9 @@
 from pathlib import Path
 
 root = Path(SPECPATH).parent
-icon = str(root / 'assets' / 'NaiBox.ico')
+icon = str(root.parent / 'assets' / 'NaiBox.ico')
 a = Analysis([str(root / 'src' / 'control.pyw')], datas=[(icon, '.')],
-             excludes=['PySide6.QtNetwork', 'win32ui'])
+             excludes=['PySide6.QtNetwork', 'win32ui', 'linux'])
 # Windows, Fusion style, raster widgets and ICO files. SVGs use QtSvg directly.
 plugins = {'qwindows.dll', 'qico.dll'}
 a.binaries = [item for item in a.binaries

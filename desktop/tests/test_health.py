@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import json
 from datetime import datetime
 from pathlib import Path
@@ -10,14 +11,12 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtTest import QTest
 
-import dashboard
-import campus
-import diagnose
-import health
-import monitor
-import quickstart
-import tray
+from backend import probes, system, tray
+from common import campus, diagnose, health, monitor
+from ui import dashboard, quickstart
+from runtime import WINDOWS
 
+windows = unittest.skipUnless(WINDOWS, 'Windows API')
 NOW = int(time.time())
 
 
@@ -53,10 +52,11 @@ class HealthTests(unittest.TestCase):
         for mode in (1,4):
             self.assertEqual(health.chart_data(rows,[],datetime.fromtimestamp(t).date(),1,mode), [0])
 
+    @windows
     def test_checkup_without_address(self):
         data = dict.fromkeys(['model','radio','band','channel','signal','bssid','rx','tx','gateway','dhcp'],'')
         data.update(wifi=diagnose.SSID,ip='169.254.0.1',adapter='WLAN')
-        with patch.object(diagnose,'network',return_value=data),patch.object(diagnose,'run') as run, \
+        with patch.object(diagnose,'network',return_value=data),patch.object(probes,'run') as run, \
                 patch.object(diagnose,'fetch') as fetch:
             run.return_value.stdout=b'MAC Randomization : Disabled\nDNS server : 10.1.1.1'
             result = dict(diagnose.checkup('网络体检'))
@@ -124,13 +124,14 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(device['time'],'今天')
         self.assertEqual(result['bills'],[('2026-10','A','2048','0','0')])
 
+    @windows
     def test_ping(self):
         mixed = ('时间<1ms TTL=64\n请求超时\n时间=9ms TTL=64\n'
                  '已发送 = 3，已接收 = 2，丢失 = 1 (33% 丢失)').encode('gbk')
-        self.assertEqual(diagnose.parse_ping(mixed), ('4.75ms', [0.5, 9, None]))
-        self.assertEqual(diagnose.parse_ping(b'Sent = 3, Received = 0, Lost = 3 (100% loss)'),
+        self.assertEqual(probes.parse_ping(mixed), ('4.75ms', [0.5, 9, None]))
+        self.assertEqual(probes.parse_ping(b'Sent = 3, Received = 0, Lost = 3 (100% loss)'),
                          ('无响应', [None]*3))
-        self.assertEqual(diagnose.parse_ping(b'command failed'), ('探测失败', []))
+        self.assertEqual(probes.parse_ping(b'command failed'), ('探测失败', []))
         self.assertEqual(diagnose.ping('', ''), ('无网关', []))
 
     def test_old_logs_and_window(self):
@@ -207,11 +208,13 @@ class DashboardTests(unittest.TestCase):
         cls.app.setStyleSheet(dashboard.STYLE)
 
     def setUp(self):
-        self.enterContext(patch.object(dashboard.Reader,'start'))
-        self.enterContext(patch.object(dashboard.WirelessTask,'start'))
-        self.running = self.enterContext(patch.object(monitor,'running',return_value=True))
-        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(dashboard,'QSettings',return_value=QSettings(
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.object(dashboard.Reader,'start'))
+        self.stack.enter_context(patch.object(dashboard.WirelessTask,'start'))
+        self.running = self.stack.enter_context(patch.object(monitor,'running',return_value=True))
+        self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.object(dashboard,'QSettings',return_value=QSettings(
             str(self.temp/'settings.ini'),QSettings.IniFormat)))
         self.w = dashboard.Dashboard()
         self.addCleanup(self.w.close)
@@ -320,6 +323,7 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(w.auto_wifi.isChecked())
         self.assertIn('已变化',w.notice.text())
 
+    @windows
     def test_wifi_unavailable_reasons(self):
         w = self.w
         connected = 'Name : WLAN\n SSID : SEU-WLAN\n Profile : SEU-WLAN'
@@ -351,9 +355,9 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(w.signal.text(),'—')
                 self.assertFalse(w.auto_wifi.isEnabled())
                 self.assertEqual(w.connect_btn.text(),'Wi-Fi 设置 ↗')
-                with patch('os.startfile') as settings:
+                with patch.object(system, "open_wifi") as settings:
                     w.connect_btn.click()
-                    settings.assert_called_once_with('ms-settings:network-wifi')
+                    settings.assert_called_once_with()
         w.wlan_result(('Wi-Fi',diagnose.SSID,True),'')
         self.assertEqual(w.connection.text(),'已连接')
         self.assertFalse(w.notice.isVisible())
@@ -374,6 +378,7 @@ class DashboardTests(unittest.TestCase):
                 logout = next(a for a in menu.actions() if '注销校园网' in a.text())
                 self.assertEqual(logout.isEnabled(),bool(state and state[1]==diagnose.SSID))
 
+    @windows
     def test_first_connection_and_builtin_wifi_controls(self):
         w = self.w
         raw = '名称：Wi-Fi\n 说明：Realtek 8852CE WiFi 6E PCI-E NIC\n'
@@ -674,15 +679,16 @@ class DashboardTests(unittest.TestCase):
             w.speed_tick()
             self.assertEqual(w.rates[-1]['metrics'][3:],[None,None])
 
+    @windows
     def test_monitor_start_and_windows_startup_use_same_script(self):
-        with patch.object(monitor, 'running', return_value=False), patch.object(dashboard.subprocess, 'Popen') as launch:
+        with patch.object(monitor, 'running', return_value=False), patch.object(system.subprocess, 'Popen') as launch:
             dashboard.start()
             command = launch.call_args.args[0]
-        self.assertEqual(Path(command[-1]), Path(__file__).resolve().parents[1] / 'src' / 'monitor.py')
-        with patch.object(dashboard.winreg, 'CreateKey') as key, patch.object(dashboard.winreg, 'SetValueEx') as save:
+        self.assertEqual(Path(command[-1]), Path(__file__).resolve().parents[2] / 'src' / 'monitor.py')
+        with patch.object(system.winreg, 'CreateKey') as key, patch.object(system.winreg, 'SetValueEx') as save:
             self.w.autostart(True)
-            save.assert_called_once_with(key.return_value.__enter__.return_value, dashboard.KEY, 0,
-                                         dashboard.winreg.REG_SZ, dashboard.subprocess.list2cmdline(command))
+            save.assert_called_once_with(key.return_value.__enter__.return_value, system.KEY, 0,
+                                         system.winreg.REG_SZ, system.subprocess.list2cmdline(command))
 
     def test_settings_links_and_version(self):
         w = self.w
@@ -705,11 +711,33 @@ class DashboardTests(unittest.TestCase):
 
     def new_guide(self):
         for module,name in [(monitor,'LOG'),(monitor,'STATUS'),(campus,'PROFILE'),(dashboard.auth,'ENABLED')]:
-            self.enterContext(patch.object(module,name,self.temp/name))
+            self.stack.enter_context(patch.object(module,name,self.temp/name))
         self.running.return_value = False
         self.w.refresh()
         self.w.guide.initialize()
         return self.w.guide
+
+    def test_guide_browser_instructions(self):
+        self.w.resize(400, 540)
+        guide = self.new_guide()
+        self.app.processEvents()
+        text = ' '.join(v.text() for v in guide.findChildren(dashboard.QLabel) if v.isVisible())
+        if WINDOWS:
+            self.assertNotIn('Chromium', text)
+            self.assertNotIn('./setup.sh', text)
+            self.assertIn('使用校园网账号登录学校认证页面', text)
+            return
+        self.assertIn('系统默认浏览器', text)
+        self.assertIn('自动认证和账户查询需要 Chrome 或 Chromium', text)
+        self.assertIn('python -m playwright install --no-shell chromium', text)
+        self.assertNotIn('./setup.sh', text)
+        self.assertEqual(self.w.pages.currentWidget().horizontalScrollBar().maximum(), 0)
+        with patch.object(quickstart,'FROZEN',True):
+            packaged = quickstart.QuickStart(self.w)
+            note = next(v for v in packaged.findChildren(dashboard.QLabel) if 'Chromium' in v.text())
+            self.assertIn('在解压目录运行\n./setup.sh', note.text())
+            self.assertNotIn('python -m', note.text())
+            self.assertTrue(note.textInteractionFlags() & Qt.TextSelectableByMouse)
 
     def test_guide_progress_and_reopen(self):
         w = self.w
@@ -717,9 +745,9 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(g.isVisible())
         w.wlan_result(('WLAN','',None),'')
         self.assertEqual(g.progress.text(),'已完成 0/4')
-        with patch('os.startfile') as settings:
+        with patch.object(system, "open_wifi") as settings:
             g.connect_btn.click()
-            settings.assert_called_once_with('ms-settings:network-wifi')
+            settings.assert_called_once_with()
         with patch.object(diagnose,'network',return_value=dict(wifi=diagnose.SSID,adapter='WLAN',ip='10.0.0.1')), \
                 patch.object(diagnose,'account',return_value='在线') as check:
             w.wlan_result(('WLAN',diagnose.SSID,False),'')
@@ -798,14 +826,15 @@ class DashboardTests(unittest.TestCase):
                 g.portal.click()
                 visit.assert_called_once_with(diagnose.PORTAL)
 
+    @windows
     def test_window_identity(self):
         self.assertEqual(self.w.windowTitle(),'NaiBox-东南大学校园网工具箱')
         self.assertTrue(self.w.windowIcon().availableSizes())
-        dashboard.taskbar_icon(self.w)
-        props = dashboard.propsys
-        keys = dashboard.pscon
+        system.taskbar_icon(self.w)
+        props = system.propsys
+        keys = system.pscon
         store = props.SHGetPropertyStoreForWindow(int(self.w.winId()),props.IID_IPropertyStore)
-        self.assertEqual(store.GetValue(keys.PKEY_AppUserModel_ID).GetValue(),dashboard.APP_ID)
+        self.assertEqual(store.GetValue(keys.PKEY_AppUserModel_ID).GetValue(),system.APP_ID)
         self.assertEqual(store.GetValue(keys.PKEY_AppUserModel_RelaunchDisplayNameResource).GetValue(),self.w.windowTitle())
         self.assertEqual(store.GetValue(keys.PKEY_AppUserModel_RelaunchIconResource).GetValue(),str(tray.ICON)+',0')
         self.assertIn('control.pyw',store.GetValue(keys.PKEY_AppUserModel_RelaunchCommand).GetValue())

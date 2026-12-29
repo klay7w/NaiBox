@@ -1,4 +1,4 @@
-"""Use the same module search path as src/control.pyw during discovery."""
+"""Use the same module search path as desktop/src/control.pyw during discovery."""
 from pathlib import Path
 import sys
 

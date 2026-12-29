@@ -25,7 +25,7 @@ jobs:
       - run: .venv/Scripts/python.exe -m pip install -r requirements-build.txt
       - run: .venv/Scripts/python.exe -m playwright install chromium
       - run: .venv/Scripts/python.exe -m unittest -v
-      - run: .venv/Scripts/python.exe scripts/build.py
+      - run: .venv/Scripts/python.exe desktop/scripts/build.py
       - name: Create draft with ZIP and checksum
         env:
           GH_TOKEN: ${{ github.token }}

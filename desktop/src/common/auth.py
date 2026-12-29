@@ -2,12 +2,11 @@
 import time
 from urllib.parse import urlsplit
 
-import pywintypes
-import win32cred
 from playwright.sync_api import sync_playwright
 
-import diagnose as net
-from runtime import CHANNEL, DATA
+from backend import credentials
+from common import diagnose as net
+from runtime import DATA, browser_options
 
 TARGET = 'SEU-WLAN/AutoLogin/w.seu.edu.cn'
 ENABLED = DATA / 'auto.enabled'
@@ -42,22 +41,17 @@ def set_enabled(enabled):
 
 
 def save(user, password):
-    win32cred.CredWrite(dict(Type=win32cred.CRED_TYPE_GENERIC, TargetName=TARGET,
-                            UserName=user, CredentialBlob=password,
-                            Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE), 0)
+    credentials.save(TARGET, user, password)
     PAUSED.unlink(missing_ok=True)
     ENABLED.with_suffix('.disabled').unlink(missing_ok=True)
     ENABLED.write_text('')
 
 
 def forget():
-    ENABLED.unlink(missing_ok=True)
+    if ENABLED.exists():
+        set_enabled(False)
+    credentials.forget(TARGET)
     ENABLED.with_suffix('.disabled').unlink(missing_ok=True)
-    try:
-        win32cred.CredDelete(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
-    except pywintypes.error as e:
-        if e.winerror != 1168:
-            raise
     PAUSED.unlink(missing_ok=True)
 
 
@@ -98,7 +92,7 @@ def login(ip, stopping=lambda: False, *, adapter=None):
             return route.abort()
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=CHANNEL, args=['--no-proxy-server'], timeout=15000)
+        browser = pw.chromium.launch(**browser_options(pw), args=['--no-proxy-server'], timeout=15000)
         context = browser.new_context(service_workers='block', accept_downloads=False)
         context.route('**/*', guard)
         context.route_web_socket('**/*', lambda ws: ws.close())
@@ -109,10 +103,10 @@ def login(ip, stopping=lambda: False, *, adapter=None):
         page.wait_for_function("typeof window.ee === 'function'")
         if not allowed(page.url) or cancelled() or net.account(ip) != '离线':
             return '状态变化，取消登录'
-        cred = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
+        user, password = credentials.read(TARGET)
         ready = True
-        page.locator(USER).fill(cred['UserName'])
-        page.locator(PASSWORD).fill(cred['CredentialBlob'].decode('utf-16-le'))
+        page.locator(USER).fill(user)
+        page.locator(PASSWORD).fill(password)
         page.locator(BUTTON).click()
         for _ in range(5):
             page.wait_for_timeout(1200)

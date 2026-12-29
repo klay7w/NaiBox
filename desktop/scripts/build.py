@@ -11,30 +11,43 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
-def main():
-    if sysconfig.get_platform() != 'win-amd64':
-        sys.exit('Use x64 Python on Windows.')
-    os.chdir(Path(__file__).resolve().parents[1])
-    # Avoid collecting DLLs from unrelated programs on the developer's PATH.
-    system = Path(os.environ['SystemRoot'])
-    paths = [Path(sys.executable).parent, sys.base_prefix, system / 'System32', system]
-    env = dict(os.environ, PATH=os.pathsep.join(map(str, paths)), PYTHONNOUSERSITE='1')
-    env.pop('PYTHONPATH', None)
-    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--distpath', '../dist',
-                    '--workpath', '../build', 'NaiBox.spec'], cwd='scripts', env=env, check=True)
-
-    app = Path('dist/NaiBox')
+def copy_licenses(app):
     notices = app / 'licenses'
     shutil.copytree('docs/licenses', notices)
     shutil.copyfile('LICENSE', app / 'LICENSE')
-    shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', notices / 'Python.txt')
-    for name in ('pywin32', 'playwright', 'pyee', 'greenlet', 'typing-extensions', 'pyinstaller'):
+    if sys.platform == 'win32':
+        shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', notices / 'Python.txt')
+    else:
+        version = sysconfig.get_python_version()
+        license_file = Path(f'/usr/share/doc/libpython{version}/copyright')
+        if license_file.exists():
+            shutil.copyfile(license_file, notices / 'Python.txt')
+    packages = ['playwright', 'pyee', 'greenlet', 'typing-extensions', 'pyinstaller']
+    if sys.platform == 'win32':
+        packages.append('pywin32')
+    for name in packages:
         package = distribution(name)
         for file in package.files:
             if file.parts[1:2] == ('licenses',):
                 dest = notices / name / Path(*file.parts[2:])
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(package.locate_file(file), dest)
+
+
+def main():
+    if sysconfig.get_platform() != 'win-amd64':
+        sys.exit('Use x64 Python on Windows.')
+    os.chdir(Path(__file__).resolve().parents[2])
+    # Avoid collecting DLLs from unrelated programs on the developer's PATH.
+    system = Path(os.environ['SystemRoot'])
+    paths = [Path(sys.executable).parent, sys.base_prefix, system / 'System32', system]
+    env = dict(os.environ, PATH=os.pathsep.join(map(str, paths)), PYTHONNOUSERSITE='1')
+    env.pop('PYTHONPATH', None)
+    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--distpath', '../../dist',
+                    '--workpath', '../../build', 'NaiBox.spec'], cwd='desktop/scripts', env=env, check=True)
+
+    app = Path('dist/NaiBox')
+    copy_licenses(app)
 
     archive = Path('dist/NaiBox-windows-x64.zip')
     checksum = archive.with_suffix('.zip.sha256')
