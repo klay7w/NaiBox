@@ -22,6 +22,10 @@
 
 自动认证和账户查询需要 Microsoft Edge。自动认证密码保存在 Windows 凭据管理器中。
 
+## 👥 Contributors
+
+<a href="https://github.com/Supernova239" title="@Supernova239 · PR #2 — 修复 Windows 11 中文环境下的无线网卡识别和频段显示问题，让手动认证在检测失败时仍可使用。"><img src="https://avatars.githubusercontent.com/u/184941957?v=4&amp;s=80" width="80" alt="@Supernova239"></a>
+
 ---
 
 非官方项目 · [MITNC-1.0](LICENSE)

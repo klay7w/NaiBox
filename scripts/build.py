@@ -8,7 +8,7 @@ import subprocess
 import sys
 import sysconfig
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def main():
@@ -36,15 +36,24 @@ def main():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(package.locate_file(file), dest)
 
-    archive = Path(shutil.make_archive('dist/NaiBox-windows-x64', 'zip', 'dist', app.name))
+    archive = Path('dist/NaiBox-windows-x64.zip')
     checksum = archive.with_suffix('.zip.sha256')
     checksum.unlink(missing_ok=True)
+    with ZipFile(archive, 'w', ZIP_DEFLATED, compresslevel=9) as bundle:
+        for file in sorted(app.rglob('*')):
+            if file.is_file():
+                bundle.write(file, file.relative_to(app.parent))
     with TemporaryDirectory(prefix='NaiBox 测试 ') as folder, ZipFile(archive) as bundle:
+        if archive.stat().st_size > 64 * 1024**2:
+            print('::warning::ZIP exceeds 64 MiB. Check the largest compressed files:')
+            for item in sorted(bundle.infolist(), key=lambda i: -i.compress_size)[:10]:
+                print(f'{item.compress_size / 1024**2:5.1f} MiB  {item.filename}')
         bundle.extractall(folder)
         exe = Path(folder) / app.name / 'NaiBox.exe'
         env.update(LOCALAPPDATA=folder, PATH=os.pathsep.join(map(str, paths[-2:])))
         subprocess.run([exe, '--smoke-test'], cwd=folder, env=env, check=True, timeout=90)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    with archive.open('rb') as file:
+        digest = hashlib.file_digest(file, 'sha256').hexdigest()
     checksum.write_text(f'{digest}  {archive.name}\n', encoding='ascii')
     print(f'{archive.name}  {archive.stat().st_size / 1024**2:.1f} MiB  {digest}')
 

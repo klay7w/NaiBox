@@ -68,12 +68,15 @@ def allowed(url):
             'logout' not in u.path.lower())
 
 
-def login(ip, stopping=lambda: False):
+def login(ip, stopping=lambda: False, *, adapter=None):
     sent = False
     ready = False
 
     def cancelled():
-        return stopping() or not ENABLED.exists() or resume_at() or net.network().get('ip') != ip
+        if stopping() or not ENABLED.exists() or resume_at():
+            return True
+        current = net.network()
+        return current.get('ip') != ip or (adapter is not None and current.get('adapter') != adapter)
 
     def guard(route):
         nonlocal sent

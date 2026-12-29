@@ -124,7 +124,8 @@ def combine(rows, wireless, now):
             window.clear()
         if 'state' not in r:
             continue
-        if last and (last.get('ip') != r.get('ip') or last.get('gateway') != r.get('gateway')
+        if last and (last.get('adapter') != r.get('adapter') or last.get('ip') != r.get('ip')
+                     or last.get('gateway') != r.get('gateway')
                      or r['ts'] - last['ts'] > 45):
             window.clear()
         last = r
@@ -141,6 +142,8 @@ def reachable(r):
 
 
 def problem(r):
+    if r['state'] == '无线状态未知':
+        return r['state']
     if r['state'] == '未连接 SEU-WLAN':
         return '未连接校园网'
     if r['state'] == '校园网账号离线':
@@ -169,6 +172,7 @@ HINTS = {
     '无线断开': '无线恢复后，还需确认外网是否可达。',
     '连接失败': '检查 Wi-Fi 信号和无线连接设置。',
     '未连接校园网': '等待连接 SEU-WLAN，期间不做主动探测。',
+    '无线状态未知': '未能读取无线连接，请检查 Wi-Fi 开关和 Windows 位置权限。',
     '账号离线': '确认离线后才会按设置尝试自动认证。',
     '认证查询超时': '外网可用，暂时查不到账号状态，无需重复登录。',
     '认证待核实': '外网可用，等待校方确认账号状态。',
@@ -310,7 +314,8 @@ def access_points(rows):
         key = r.get('bssid')
         if key:
             groups[key].append(r)
-            if previous and r['ts'] - previous['ts'] <= 45 and previous['bssid'] != key:
+            if (previous and previous.get('adapter') == r.get('adapter')
+                    and r['ts'] - previous['ts'] <= 45 and previous['bssid'] != key):
                 switches.append((r['ts'], previous['bssid'], key))
         previous = r if key else None
     return groups, switches[::-1]

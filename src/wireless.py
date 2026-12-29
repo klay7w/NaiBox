@@ -1,8 +1,12 @@
 """Windows controls limited to the saved SEU-WLAN profile."""
+import re
 import time
 from typing import NamedTuple
 
-from diagnose import SSID, adapters, decode, field, run
+from diagnose import NAME, PROFILE, SSID, adapters, decode, field, missing_ssid, run
+
+RADIO_OFF = re.compile(r'(?mi)^\s*(?:(?:Radio status|无线电状态|無線電狀態)\s*[:：]\s*)?'
+                       r'(?:(?:Hardware|Software) +Off|(?:硬件|软件|硬體|軟體) *(?:关闭|關閉))\s*$')
 
 
 class Wifi(NamedTuple):
@@ -15,12 +19,17 @@ class Wifi(NamedTuple):
 
 def wlan(*args):
     result = run('netsh', 'wlan', *args)
+    if result.returncode == 28:
+        raise RuntimeError('无线操作超时，请稍后重试')
     text = decode(result.stdout)
-    if result.returncode or (args[0] == 'show' and not field(text, 'Name|名称')):
-        message = text.lower()
+    if result.returncode or (args[0] == 'show' and not field(text, NAME)):
+        message = (text + decode(getattr(result, 'stderr', None) or b'')).lower()
         if result.returncode == 5 or any(s in message for s in (
-                'access is denied', '拒绝访问', '位置权限', '位置信息权限', 'location permission')):
+                'access is denied', '拒绝访问', '存取被拒', '位置权限', '位置信息权限', '位置權限',
+                'location permission', 'location access', 'ms-settings:privacy-location')):
             raise RuntimeError('无线访问被拒绝，请检查 Windows 位置服务和 WLAN 配置权限')
+        if 'wlansvc' in message or result.returncode == 1062:
+            raise RuntimeError('请在 Windows 服务中启动 WLAN AutoConfig (WlanSvc)')
         if args[:2] == ('show', 'profiles') and any(s in message for s in (
                 '不存在配置文件', '找不到配置文件', '没有配置文件', 'does not exist on interface',
                 'not found on interface', 'no profile on the system')):
@@ -39,13 +48,13 @@ def read_profile(name, current, target):
     for profile, _, part in adapters(text):
         if target and profile != target:
             continue
-        network = field(part, 'SSID name|SSID 名称')
-        if network in (f'"{SSID}"', f'“{SSID}”', SSID):
+        network = field(part, 'SSID name|SSID *名称|SSID *名稱')
+        if network in (f'"{SSID}"', f'“{SSID}”', f'「{SSID}」', SSID):
             matches.append((profile, part))
         elif not network or profile == SSID:
             incomplete = True
     if not matches:
-        if target or current == SSID or incomplete or (text.strip() and not field(text, 'Name|名称')):
+        if target or current == SSID or incomplete or (text.strip() and not field(text, NAME)):
             raise RuntimeError(unknown)
         return None
     if len(matches) > 1:
@@ -53,38 +62,51 @@ def read_profile(name, current, target):
     profile, part = matches[0]
     if any(c in profile for c in '*?\ufffd'):
         raise RuntimeError(unknown)
-    mode = field(part, 'Connection mode|连接模式').lower()
-    if mode.startswith(('connect auto', '自动')):
+    mode = field(part, 'Connection mode|连接模式|連線模式').lower()
+    if mode.startswith(('connect auto', '自动', '自動')):
         return Wifi(name, current, True, profile)
-    if mode.startswith(('connect manual', '手动')):
+    if mode.startswith(('connect manual', '手动', '手動')):
         return Wifi(name, current, False, profile)
     raise RuntimeError('无法识别连接模式，请在 Windows 的 SEU-WLAN 属性中检查自动连接')
 
 
 def status(preferred=None):
-    interfaces = list(adapters(wlan('show', 'interfaces')))
+    raw = wlan('show', 'interfaces')
+    interfaces = list(adapters(raw))
     if not interfaces:
-        raise RuntimeError('未找到无线网卡')
+        if field(raw, 'GUID|SSID'):
+            raise RuntimeError('无法识别无线接口，请在 Windows 中检查 Wi-Fi 连接')
+        raise RuntimeError('未找到无线网卡，请检查 Wi-Fi 开关和网卡驱动')
     # An active campus connection takes precedence. During recovery stay on its original adapter.
     active = next((a for a in interfaces if a[1] == SSID), None)
     target = ''
     if active:
         interfaces = [active]
-        target = field(active[2], 'Profile|配置文件')
+        target = field(active[2], PROFILE)
     elif preferred:
         interfaces = [a for a in interfaces if a[0] == preferred.adapter]
         if not interfaces:
             raise RuntimeError('无线网卡已变化，请重试')
         target = preferred.profile
+    enabled = [a for a in interfaces if a[1] or not RADIO_OFF.search(a[2])]
+    if not enabled:
+        return Wifi(*interfaces[0][:2], None, error='请开启 Wi-Fi 并关闭飞行模式')
+    readable = [a for a in enabled if not missing_ssid(a[1], a[2])]
+    if not readable:
+        raise RuntimeError('无法核实当前 Wi-Fi，请检查 Windows 位置权限')
     error = ''
-    for name, current, _ in interfaces:
+    busy = None
+    for name, current, _ in readable:
         try:
             state = read_profile(name, current, target)
             if state:
-                return state
+                if not current or active or preferred:
+                    return state
+                # Prefer an idle adapter over switching away from another network.
+                busy = busy or state
         except RuntimeError as exc:
             error = str(exc)
-    return Wifi(*interfaces[0][:2], None, error=error or '未保存 SEU-WLAN 配置，请先在 Windows 中连接一次')
+    return busy or Wifi(*readable[0][:2], None, error=error or '未保存 SEU-WLAN 配置，请先在 Windows 中连接一次')
 
 
 def change(action, expected):

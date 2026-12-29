@@ -52,6 +52,83 @@ class LaunchTests(unittest.TestCase):
 
 
 class WirelessTests(unittest.TestCase):
+    def test_builtin_wifi_with_localized_output(self):
+        for encoding, model in [('utf-8', 'Intel(R) Wi-Fi 6E AX211 160MHz'),
+                                ('utf-16', 'MediaTek Wi-Fi 7 MT7925 Wireless LAN Card')]:
+            raw = f'名稱：校園 Wi-Fi\n 描述：{model}\n SSID：SEU-WLAN\n 設定檔：宿舍\n AP BSSID：aa:bb:cc:dd:ee:ff'
+            profile = '名稱：宿舍\n SSID 名稱：「SEU-WLAN」\n 連線模式：自動連線'
+            addresses = 'IP 位址：10.0.0.1\n 預設閘道：10.0.0.254'
+            interface, saved, cfg = [SimpleNamespace(returncode=0, stdout=s.encode(encoding))
+                                     for s in (raw, profile, addresses)]
+            with self.subTest(encoding=encoding), patch.object(wireless,'run',side_effect=[interface,saved]) as run:
+                self.assertEqual(wireless.status(),wireless.Wifi('校園 Wi-Fi',net.SSID,True,'宿舍'))
+                self.assertEqual(run.call_args.args[-2:],('name=宿舍','interface=校園 Wi-Fi'))
+            with self.subTest(model=model), patch.object(net,'run',side_effect=[interface,cfg]) as run:
+                data = net.network(details=True)
+                self.assertEqual((data['model'],data['ip'],data['gateway']),(model,'10.0.0.1','10.0.0.254'))
+                self.assertEqual(run.call_args.args[-1],'name=校園 Wi-Fi')
+
+    def test_prefer_idle_adapter_without_switching_hotspot(self):
+        raw = ('Name : Wi-Fi\n Description : Intel(R) Wi-Fi 6 AX201\n SSID : Phone\n'
+               'Name : WLAN 3\n Description : Tenda Wireless USB Adapter\n State : disconnected')
+        profile = 'Name : campus\n SSID name : SEU-WLAN\n Connection mode : Connect manually'
+        with patch.object(wireless,'wlan',side_effect=[raw,profile,profile]) as wlan:
+            self.assertEqual(wireless.status(),wireless.Wifi('WLAN 3','',False,'campus'))
+            self.assertEqual(wlan.call_args.args[-1],'interface=WLAN 3')
+
+    def test_radio_off_does_not_hide_another_adapter(self):
+        raw = 'Name : WLAN\n Radio status : Hardware On\n Software Off\nName : Wi-Fi\n State : disconnected'
+        profile = 'Name : campus\n SSID name : SEU-WLAN\n Connection mode : Connect manually'
+        with patch.object(wireless,'wlan',side_effect=[raw,profile]) as wlan:
+            self.assertEqual(wireless.status().adapter,'Wi-Fi')
+            self.assertEqual(wlan.call_args.args[-1],'interface=Wi-Fi')
+        for off in (raw.split('Name : Wi-Fi')[0], '名称：WLAN\n 无线电状态：硬件关闭'):
+            with patch.object(wireless,'wlan',return_value=off) as wlan:
+                state = wireless.status()
+                self.assertIsNone(state.auto)
+                self.assertIn('开启',state.error)
+                self.assertEqual(wlan.call_count,1)
+
+    def test_unreadable_connection_never_switches_network(self):
+        with patch.object(wireless,'wlan',return_value='Name : Wi-Fi\n State : connected') as wlan:
+            with self.assertRaisesRegex(RuntimeError,'权限'):
+                wireless.status()
+            self.assertEqual(wlan.call_count,1)
+        raw = 'Name : WLAN\n State : connected\nName : Wi-Fi\n State : disconnected'
+        saved = 'Name : campus\n SSID name : SEU-WLAN\n Connection mode : Connect manually'
+        with patch.object(wireless,'wlan',side_effect=[raw,saved]) as wlan:
+            self.assertEqual(wireless.status(),wireless.Wifi('Wi-Fi','',False,'campus'))
+            self.assertEqual(wlan.call_args.args[-1],'interface=Wi-Fi')
+        for message,reason in [(b'Location access is required.', '权限'),
+                               (b'The Wireless AutoConfig Service (wlansvc) is not running.', 'WlanSvc')]:
+            reply = SimpleNamespace(returncode=1,stdout=b'',stderr=message)
+            with patch.object(wireless,'run',return_value=reply), self.assertRaisesRegex(RuntimeError,reason):
+                wireless.status()
+
+    def test_interface_query_timeout(self):
+        timeout = SimpleNamespace(returncode=28,stdout=b'')
+        with patch.object(wireless,'run',return_value=timeout), self.assertRaisesRegex(RuntimeError,'超时'):
+            wireless.status()
+
+    def test_unknown_interface_is_not_a_disconnect(self):
+        for code,raw in [(28,b''),(5,b'Access is denied.'),(0,b'GUID : test\nSSID : SEU-WLAN'),
+                         (0,b'Name : Wi-Fi\n State : connected'),(0,b'There is no wireless interface')]:
+            reply = SimpleNamespace(returncode=code,stdout=raw)
+            with self.subTest(raw=raw), patch.object(net,'run',return_value=reply):
+                self.assertEqual(net.sample()['state'],'无线状态未知')
+                self.assertEqual(net.checkup('网络体检')[0][1],'无线状态未知')
+        with patch.object(net,'run',return_value=SimpleNamespace(returncode=0,stdout=b'Name : Wi-Fi\n State : disconnected')):
+            self.assertEqual(net.sample()['state'],'未连接 SEU-WLAN')
+
+    def test_unrecognized_ipv4_output_is_not_a_stalled_link(self):
+        interface = SimpleNamespace(returncode=0,stdout=b'Name : Wi-Fi\n SSID : SEU-WLAN')
+        cfg = SimpleNamespace(returncode=0,stdout=b'Unexpected output')
+        with patch.object(net,'run',side_effect=[interface,cfg]), self.assertRaises(RuntimeError):
+            net.sample()
+        cfg.stdout = b'DHCP enabled : Yes'
+        with patch.object(net,'run',side_effect=[interface,cfg]):
+            self.assertTrue(monitor.stalled(net.sample()))
+
     def test_active_profile_name_and_ssid_are_both_checked(self):
         raw = '名称 : WLAN 3\n SSID : SEU-WLAN\n 配置文件 : SEU-WLAN 2'
         profile = '名称 : SEU-WLAN 2\n 连接模式 : 手动连接\n SSID 名称 :“SEU-WLAN”'
@@ -133,13 +210,13 @@ class WirelessTests(unittest.TestCase):
     def test_panel_and_monitor_choose_same_adapter(self):
         raw = 'Name : Wi-Fi\n SSID : Other\nName : WLAN 3\n SSID : SEU-WLAN\n Signal : 80%'
         config = SimpleNamespace(returncode=0, stdout=b'IP Address : 10.0.0.1')
-        with patch.object(net, 'run', side_effect=[SimpleNamespace(stdout=raw.encode()), config]):
+        with patch.object(net, 'run', side_effect=[SimpleNamespace(returncode=0, stdout=raw.encode()), config]):
             data = net.network()
         profile = 'Name : SEU-WLAN\n SSID name : "SEU-WLAN"\n Connection mode : Connect automatically'
         with patch.object(wireless, 'wlan', side_effect=[raw, profile]):
             self.assertEqual(wireless.status(), wireless.Wifi(data['adapter'], data['wifi'], True, net.SSID))
         self.assertEqual((data['adapter'], data['signal']), ('WLAN 3', '80%'))
-        with patch.object(net, 'run', return_value=SimpleNamespace(stdout=raw.split('Name : WLAN')[0].encode())):
+        with patch.object(net, 'run', return_value=SimpleNamespace(returncode=0, stdout=raw.split('Name : WLAN')[0].encode())):
             self.assertEqual(net.network(), {'wifi': '其他网络'})
 
     def test_recover_stalled_link(self):
@@ -200,7 +277,7 @@ class WirelessTests(unittest.TestCase):
                              call('connect', disconnected), call('connect', disconnected)])
 
     def test_failed_config_read_is_not_missing_ip(self):
-        interface = SimpleNamespace(stdout=b'Name : WLAN 3\n SSID : SEU-WLAN')
+        interface = SimpleNamespace(returncode=0,stdout=b'Name : WLAN 3\n SSID : SEU-WLAN')
         with patch.object(net, 'run', side_effect=[interface, SimpleNamespace(returncode=28)]):
             with self.assertRaises(RuntimeError):
                 net.sample()
@@ -324,6 +401,7 @@ class Tests(unittest.TestCase):
                 self.assertTrue(net.account('test').startswith(expected))
 
     def test_no_false_login(self):
+        self.assertFalse(monitor.eligible(dict(self.data,adapter='WLAN'),dict(self.data,adapter='Wi-Fi')))
         for change in [dict(external='正常'), dict(backup='200'), dict(account='在线'),
                        dict(account='未知', ping='无响应', campus='curl-28'),
                        dict(wifi='手机热点'), dict(ip='10.0.0.2')]:
@@ -504,11 +582,13 @@ class Tests(unittest.TestCase):
                     onclick="fetch('https://w.seu.edu.cn:804/eportal/portal/login?test=1')">''')
 
         with patch.object(Route, 'fetch', fetch), patch.object(Route, 'fulfill', serve), \
-                patch.object(net, 'network', return_value=self.data), \
+                patch.object(net, 'network', return_value=dict(self.data,adapter='Wi-Fi')), \
                 patch.object(net, 'account', side_effect=['离线', '在线']), \
                 patch.object(win32cred, 'CredRead', return_value={'UserName':'test',
-                             'CredentialBlob':'test'.encode('utf-16-le')}):
-            self.assertEqual(auth.login(self.data['ip']), '校方已确认在线')
+                             'CredentialBlob':'test'.encode('utf-16-le')}) as cred:
+            self.assertEqual(auth.login(self.data['ip'],adapter='WLAN 3'), '状态变化，取消登录')
+            cred.assert_not_called()
+            self.assertEqual(auth.login(self.data['ip'],adapter='Wi-Fi'), '校方已确认在线')
         self.assertEqual(submitted, [0])
 
 

@@ -31,6 +31,19 @@ def event(offset, code):
 
 
 class HealthTests(unittest.TestCase):
+    def test_unknown_wifi_is_not_a_recovered_outage(self):
+        unknown = {'ts': NOW-5, 'wifi': diagnose.UNKNOWN_WIFI, 'state': diagnose.UNKNOWN_WIFI}
+        rows = health.combine([unknown,sample(-1)],[],NOW)
+        incident, = health.incidents(rows)
+        self.assertEqual(incident.kind,'无线状态未知')
+        self.assertIn(incident.kind,health.HINTS)
+        self.assertIsNone(incident.restored)
+
+    def test_adapter_change_starts_new_measurement_window(self):
+        rows = health.combine([sample(-5,adapter='WLAN 3',bssid='a'),sample(-1,adapter='Wi-Fi',bssid='b')],[],NOW)
+        self.assertEqual(rows[-1]['count'],3)
+        self.assertFalse(health.access_points(rows)[1])
+
     def test_summary_and_chart_skip_monitor_breaks(self):
         t = datetime(2026,12,15,12).timestamp()
         rows = health.combine([sample(0,ts=t,external='curl-28',probes=[320]*3),
@@ -318,6 +331,82 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn(message,w.notice.text())
                 self.assertTrue(w.notice.isVisible())
                 self.assertTrue(w.portal.isEnabled())
+
+    def test_failed_wifi_check_does_not_reuse_old_sample(self):
+        w = self.w
+        self.assertEqual(w.connection.text(),'正在检测')
+        rows = health.combine([sample(-2,adapter='Wi-Fi',signal='85%')],[],NOW)
+        for reason in ['未找到无线网卡','无线访问被拒绝','无线查询超时']:
+            with self.subTest(reason=reason), patch.object(dashboard.wireless,'status',side_effect=RuntimeError(reason)):
+                w.request_wifi()
+                w.wlan.run()
+                w.wlan.finished.emit()
+                w.update_data(rows,[],'')
+                self.assertEqual(w.connection.text(),'无线状态未知')
+                self.assertEqual(w.notice.text(),reason)
+                self.assertEqual(w.signal.text(),'—')
+                self.assertFalse(w.auto_wifi.isEnabled())
+                self.assertEqual(w.connect_btn.text(),'Wi-Fi 设置 ↗')
+                with patch('os.startfile') as settings:
+                    w.connect_btn.click()
+                    settings.assert_called_once_with('ms-settings:network-wifi')
+        w.wlan_result(('Wi-Fi',diagnose.SSID,True),'')
+        self.assertEqual(w.connection.text(),'已连接')
+        self.assertFalse(w.notice.isVisible())
+        self.assertTrue(w.auto_wifi.isEnabled())
+        w.wlan_result(('Wi-Fi','',True),'')
+        self.assertEqual(w.connection.text(),'未连接')
+
+    def test_manual_portal_and_logout_have_independent_controls(self):
+        w = self.w
+        for state in (None, ('Wi-Fi','Other',True), ('Wi-Fi',diagnose.SSID,True)):
+            with self.subTest(state=state), patch.object(dashboard.webbrowser,'open') as browser, \
+                    patch.object(dashboard.Popup,'open_at_button',autospec=True) as opened:
+                w.wlan_result(state,'' if state else '无线访问被拒绝')
+                w.portal.click()
+                browser.assert_called_once_with(diagnose.PORTAL)
+                w.more_menu()
+                menu = opened.call_args.args[0]
+                logout = next(a for a in menu.actions() if '注销校园网' in a.text())
+                self.assertEqual(logout.isEnabled(),bool(state and state[1]==diagnose.SSID))
+
+    def test_first_connection_and_builtin_wifi_controls(self):
+        w = self.w
+        raw = '名称：Wi-Fi\n 说明：Realtek 8852CE WiFi 6E PCI-E NIC\n'
+        profile = '名称：校园网\n SSID 名称：“SEU-WLAN”\n 连接模式：自动连接'
+        with patch.object(dashboard.wireless,'wlan',side_effect=[raw,'',raw+'SSID：SEU-WLAN\n 配置文件：校园网',profile]):
+            w.request_wifi()
+            w.wlan.run()
+            w.wlan.finished.emit()
+            self.assertFalse(w.auto_wifi.isEnabled())
+            self.assertTrue(w.connect_btn.isEnabled())
+            with patch('os.startfile') as settings:
+                w.connect_btn.click()
+                settings.assert_called_once_with('ms-settings:network-wifi')
+            w.request_wifi()
+            w.wlan.run()
+            w.wlan.finished.emit()
+            self.assertTrue(w.auto_wifi.isEnabled())
+            self.assertTrue(w.portal.isEnabled())
+            self.assertEqual(w.connect_btn.text(),'断开')
+            rows = health.combine([sample(-1,adapter='WLAN 3',signal='85%')],[],NOW)
+            w.update_data(rows,[],'')
+            self.assertEqual(w.signal.text(),'—')
+
+    def test_long_adapter_name_fits_details(self):
+        name = 'Qualcomm FastConnect 7800 Wi-Fi 7 High Band Simultaneous (HBS) Network Adapter'
+        with patch.object(dashboard.QDialog,'open'):
+            self.w.check.title = '连接详情'
+            self.w.tool_result([('网卡',name)])
+        dialog = self.w.findChild(dashboard.QDialog)
+        dialog.setAttribute(Qt.WA_DontShowOnScreen)
+        dialog.show()
+        self.addCleanup(dialog.close)
+        self.app.processEvents()
+        adapter = next(v for v in dialog.findChildren(dashboard.QLabel) if v.text()==name)
+        self.assertTrue(adapter.wordWrap())
+        self.assertGreaterEqual(adapter.height(),adapter.heightForWidth(adapter.width()))
+        self.assertEqual(dialog.findChild(dashboard.QScrollArea).horizontalScrollBar().maximum(),0)
 
     def test_home_feedback(self):
         w = self.w

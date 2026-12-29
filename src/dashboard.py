@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from html import escape
+import os
 from pathlib import Path
 from statistics import median
 import subprocess
@@ -273,6 +274,7 @@ class Dashboard(QWidget):
         self.move(screen.right()-self.width()-18,screen.bottom()-self.height()-52)
         self.rows, self.samples, self.events, self.drops = [], [], [], []
         self.connected = self.wifi = None
+        self.wifi_unknown = False
         self.warning = ''
         self.metric_index = 0
         self.running = None
@@ -1078,6 +1080,8 @@ class Dashboard(QWidget):
             if key in ('频段','信号','网关响应'):
                 value = health.display_units(value)
             field = label(value,13,INK,True,wrap=key!='网卡')
+            if key == '网卡' and field.sizeHint().width() > 280:
+                field.setWordWrap(True)
             field.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             row(content,label(key,12,MUTED),field).setStretch(1,1)
         content.addStretch()
@@ -1210,13 +1214,15 @@ class Dashboard(QWidget):
                 self.request_wifi(action)
                 return
             error = error or '无线状态已变化，请重试'
-        if data and self.wifi and data[1] != self.wifi[1]:
+        if data is None or self.wifi_unknown or (self.wifi and data[:2] != self.wifi[:2]):
             self.changed_at = self.wlan_check
             self.reader.checked = 0
         self.wifi = data
+        self.wifi_unknown = data is None
         connected = bool(data and data[1]==diagnose.SSID)
-        self.connect_btn.setText('断开' if connected else '连接')
-        self.connect_btn.setEnabled(connected or bool(data and data[2] is not None))
+        setup = not data or data[2] is None
+        self.connect_btn.setText('断开' if connected else 'Wi-Fi 设置 ↗' if setup else '连接')
+        self.connect_btn.setEnabled(True)
         self.auto_wifi.setChecked(bool(data and data[2]))
         self.auto_wifi.setEnabled(bool(data and data[2] is not None))
         if self.wlan.action and error:
@@ -1230,6 +1236,13 @@ class Dashboard(QWidget):
 
     def connect_wifi(self):
         expected = self.wifi
+        if not expected or (expected[1] != diagnose.SSID and expected[2] is None):
+            try:
+                os.startfile('ms-settings:network-wifi')
+            except OSError:
+                self.notice.setText('请打开 Windows 设置 → 网络和 Internet → Wi-Fi')
+                self.notice.show()
+            return
         current = expected[1]
         action = 'disconnect' if current==diagnose.SSID else 'connect'
         if current:
@@ -1291,11 +1304,15 @@ class Dashboard(QWidget):
     def show_status(self):
         latest = self.samples[-1] if self.samples else None
         now = time.time()
+        if self.wifi_unknown or (latest and self.wifi and latest.get('adapter') and latest['adapter'] != self.wifi[0]):
+            latest = None
         live = self.running and latest and latest['ts'] >= self.changed_at and 0 <= now-latest['ts'] <= 45
         connected = self.wifi[1]==diagnose.SSID if self.wifi else live and latest.get('wifi')==diagnose.SSID
         active = live and connected and latest.get('wifi')==diagnose.SSID
         status = '未连接' if self.wifi else '正在检测'
-        if connected:
+        if self.wifi_unknown:
+            status = diagnose.UNKNOWN_WIFI
+        elif connected:
             status = '已连接'
             if active:
                 status = '外网可用' if health.reachable(latest) else health.problem(latest)

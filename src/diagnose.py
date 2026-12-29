@@ -20,6 +20,9 @@ PORTAL = 'https://w.seu.edu.cn/'
 STATUS = PORTAL + 'drcom/chkstatus?callback=seucheck'
 PROBE = 'http://www.msftconnecttest.com/connecttest.txt'
 SSID = 'SEU-WLAN'
+UNKNOWN_WIFI = '无线状态未知'
+NAME = 'Name|名称|名稱'
+PROFILE = 'Profile|配置文件|設定檔'
 CAMPUS = 'https://www.seu.edu.cn/'
 BACKUP = 'https://www.baidu.com/robots.txt'
 
@@ -33,6 +36,8 @@ def run(name, *args):
 
 
 def decode(raw):
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16', 'replace')
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:
@@ -53,35 +58,50 @@ def octets(adapter):
 
 
 def adapters(raw):
-    for part in re.split(r'(?mi)(?=^[ \t]*(?:Name|名称)[ \t]*[:：])', raw):
-        name = field(part, 'Name|名称')
+    for part in re.split(r'(?mi)(?=^[ \t]*(?:' + NAME + r')[ \t]*[:：])', raw):
+        name = field(part, NAME)
         if name:
             yield name, field(part, 'SSID'), part
 
 
+def missing_ssid(ssid, part):
+    return not ssid and field(part, 'State|状态|狀態').lower() in ('connected', '已连接', '已連線')
+
+
 def network(details=False):
-    raw = decode(run('netsh', 'wlan', 'show', 'interfaces').stdout)
-    for name, ssid, part in adapters(raw):
+    result = run('netsh', 'wlan', 'show', 'interfaces')
+    interfaces = list(adapters(decode(result.stdout)))
+    if result.returncode or not interfaces:
+        return {'wifi': UNKNOWN_WIFI}
+    for name, ssid, part in interfaces:
         if ssid != SSID:
             continue
         cfg = run('netsh', 'interface', 'ipv4', 'show', 'addresses', 'name=' + name)
         if cfg.returncode or not cfg.stdout.strip():
             raise RuntimeError('无法读取无线 IPv4 配置')
         cfg = decode(cfg.stdout)
+        ip = field(cfg, r'IP Address|IP *地址|IP *位址')
+        dhcp = field(cfg, 'DHCP enabled|已启用 DHCP|DHCP 已启用|DHCP 已啟用|已啟用 DHCP')
+        if not ip and not dhcp:
+            raise RuntimeError('无法识别无线 IPv4 配置')
         data = dict(wifi=SSID, adapter=name, bssid=field(part, 'BSSID|AP BSSID'),
-                    band=field(part, 'Band|频带|频段|波段'),
-                    signal=field(part, 'Signal|信号'), channel=field(part, 'Channel|频道|信道|通道'),
-                    ip=field(cfg, 'IP Address|IP 地址'), gateway=field(cfg, 'Default Gateway|默认网关'))
+                    band=field(part, 'Band|频带|频段|波段|頻帶|頻段'),
+                    signal=field(part, 'Signal|信号|訊號'), channel=field(part, 'Channel|频道|信道|通道|頻道'),
+                    ip=ip, gateway=field(cfg, 'Default Gateway|默认网关|預設閘道'))
         if details:
-            data.update(model=field(part, 'Description|描述|说明'), radio=field(part, 'Radio type|无线电类型'),
-                        rx=field(part, r'(?:Receive rate|接收速率).*?'), tx=field(part, r'(?:Transmit rate|传输速率|发送速率).*?'),
-                        dhcp=field(cfg, 'DHCP enabled|已启用 DHCP|DHCP 已启用'))
+            data.update(model=field(part, 'Description|描述|说明|說明'), radio=field(part, 'Radio type|无线电类型|無線電類型'),
+                        rx=field(part, r'(?:Receive rate|接收速率).*?'), tx=field(part, r'(?:Transmit rate|传输速率|发送速率|傳輸速率).*?'),
+                        dhcp=dhcp, profile=field(part, PROFILE))
         return data
-    return dict(wifi='其他网络' if field(raw, 'SSID') else '未连接或无法读取')
+    if any(missing_ssid(ssid, part) for _, ssid, part in interfaces):
+        return {'wifi': UNKNOWN_WIFI}
+    return dict(wifi='其他网络' if any(ssid for _, ssid, _ in interfaces) else '未连接或无法读取')
 
 
 def checkup(title):
     data = network(details=True)
+    if data['wifi'] == UNKNOWN_WIFI:
+        return [('无线网络',UNKNOWN_WIFI)]
     if data['wifi'] != SSID:
         return [('无线网络','未连接 SEU-WLAN')]
     result = [(name,data[key] or '—') for key,name in [('model','网卡'),('radio','无线协议'),('band','频段'),
@@ -90,8 +110,8 @@ def checkup(title):
     if title == '连接详情':
         return result
     name = data['adapter']
-    profile = run('netsh','wlan','show','profile','name='+SSID,'interface='+name)
-    random_mac = field(decode(profile.stdout),'MAC 随机化|MAC Randomization')
+    profile = run('netsh','wlan','show','profile','name='+(data.get('profile') or SSID),'interface='+name)
+    random_mac = field(decode(profile.stdout),'MAC 随机化|MAC Randomization|MAC 隨機化')
     result.append(('随机硬件地址',random_mac or '未确认'))
     dns = run('netsh','interface','ipv4','show','dnsservers','name='+name)
     servers = re.findall(r'\b(?:\d{1,3}\.){3}\d{1,3}\b',decode(dns.stdout))
@@ -176,6 +196,8 @@ def external(ip):
 
 def sample():
     data = network()
+    if data['wifi'] == UNKNOWN_WIFI:
+        return dict(data, state=UNKNOWN_WIFI)
     if data['wifi'] != SSID:
         return dict(data, state='未连接 SEU-WLAN')
     try:

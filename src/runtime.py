@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 ROOT = Path(__file__).resolve().parent
 LOCAL = Path(os.environ['LOCALAPPDATA']) / 'SEU-WLAN'
 if getattr(sys, 'frozen', False):

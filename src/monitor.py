@@ -90,6 +90,7 @@ class LinkRecovery:
 def eligible(previous, current):
     return (previous.get('state') == current['state'] == '校园网账号离线'
             and current.get('wifi') == net.SSID and current.get('ip')
+            and previous.get('adapter') == current.get('adapter')
             and previous.get('ip') == current['ip'] and auth.ENABLED.exists()
             and not auth.PAUSED.exists() and not auth.resume_at()
             and (not LAST.exists() or time.time() - LAST.stat().st_mtime > 300))
@@ -101,7 +102,7 @@ def attempt(data, stopping=lambda: False):
     LAST.touch()
     record(action='开始自动认证')
     try:
-        result = auth.login(data['ip'], stopping)
+        result = auth.login(data['ip'], stopping, adapter=data.get('adapter'))
     except Exception as e:
         # Browser exceptions can include a URL with credentials. Never log details.
         result = '认证未完成/' + type(e).__name__

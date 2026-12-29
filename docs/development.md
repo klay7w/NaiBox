@@ -25,6 +25,8 @@ py -3.14 -m venv .venv
 
 测试使用模拟页面和临时凭据。构建会重建 `dist/NaiBox`，在中文临时目录解压 ZIP 并检查面板、图标和 Edge。成功后在 `dist/` 生成 ZIP 和 SHA-256 校验文件。程序未做代码签名。[第三方组件声明](licenses/README.md)随包分发。
 
+发布包使用标准 ZIP Deflate 最高压缩级别，保留 Playwright 自带的 Node 和驱动，调用系统 Edge。超过 64 MiB 时，构建会提醒并列出压缩后最大的 10 个文件。引入 Qt 网络、图像插件、翻译或 Playwright 开发工具时，请同步检查 `scripts/NaiBox.spec` 的排除项并验证打包后的功能。
+
 ## 发布
 
 更新 `src/runtime.py` 中的 `VERSION`，测试后提交并推送 main。给对应提交打同版本的 `v主版本.次版本.修订号` 标签并推送。GitHub Actions 会在 Windows 上复测、构建并创建 Release 草稿。核对说明和附件后发布，保留 `NaiBox-windows-x64.zip` 文件名以便首页直链生效。
