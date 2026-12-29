@@ -31,6 +31,10 @@ py -3.14 -m venv .venv
 
 ## 发布
 
-Windows 发布时更新 `desktop/src/runtime.py` 中的 Windows 版本号，测试后提交并推送 main。给对应提交打同版本的 `v主版本.次版本.修订号` 标签并推送。GitHub Actions 会在 Windows 上复测、构建并创建 Release 草稿。核对说明和附件后发布，保留 `NaiBox-windows-x64.zip` 文件名以便首页直链生效。
+Windows 发布时更新 `desktop/src/runtime.py` 中的 Windows 版本号，测试后提交并推送 main。给对应提交打 `windows-v主版本.次版本.修订号` 标签并推送。原有的 `v1.0.4` 等标签仍然有效。GitHub Actions 会在 Windows 上复测、构建并创建 Release 草稿。核对说明和附件后发布为 Latest，保留 `NaiBox-windows-x64.zip` 文件名以便首页直链生效。
 
-Linux 单独更新同一文件中的 Linux 版本号和 Linux 安装指南。Beta 3 的标签为 `linux-v1.1.0-beta.3`。手动创建 GitHub Release，勾选 **This is a pre-release**，附上 Linux 压缩包和校验文件。确认附件可下载后更新 README 下载链接。等真实 Linux 桌面验证校园网连接、认证、重连和账户查询后，再构建 `linux-v1.1.0` 正式版。仅含 Linux 附件的发布不要设为 Latest，以保留首页的 Windows 下载直链。
+Linux 单独更新同一文件中的 Linux 版本号和 Linux 安装指南。Beta 3 的标签为 `linux-v1.1.0-beta.3`。手动创建 GitHub Release，勾选 **This is a pre-release**，附上 `NaiBox-linux-x64-v1.1.0-beta.3.tar.xz` 和校验文件。等真实 Linux 桌面验证校园网连接、认证、重连和账户查询后，再构建 `linux-v1.1.0` 正式版。
+
+OpenWrt 按[发布说明](openwrt.md)使用 `openwrt-v1.0.0-beta.1` 形式的标签，主包为 `NaiBox-OpenWrt-v1.0.0-beta.1.zip`。Linux 和 OpenWrt 的版本号应与附件名一致，发布时不要设为 Latest。
+
+先上传附件，再发布 Release。**Update download badges** 会按平台选择有主包的最高版本，自动将徽章和下载链接提交到默认分支，并将 Latest 保留给 Windows 正式版。仅推送标签或保存草稿不会更新徽章。若发布后才补传主包，或通过其他工作流的 `GITHUB_TOKEN` 发布，可在 Actions 中手动运行该工作流补同步。

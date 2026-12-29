@@ -1,0 +1,38 @@
+name: Update download badges
+
+on:
+  release:
+    types: [published, edited, released, unpublished, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: download-badges
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Sync published packages and keep Windows as Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          windows=$(python3 .github/update_downloads.py)
+          latest=$(gh api 'repos/{owner}/{repo}/releases/latest' --jq .tag_name)
+          if [[ "$latest" != "$windows" ]]; then
+            gh release edit "$windows" --latest
+          fi
+      - name: Publish changed badges and download links
+        run: |
+          git add README.md assets/download-{windows,linux,openwrt}.svg
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: sync platform downloads with GitHub releases'
+          git pull --rebase
+          git push origin HEAD

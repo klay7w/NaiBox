@@ -2,7 +2,7 @@ name: Windows release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['windows-v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: write
@@ -33,6 +33,6 @@ jobs:
           gh release create "$env:GITHUB_REF_NAME"
           dist/NaiBox-windows-x64.zip dist/NaiBox-windows-x64.zip.sha256
           --repo "$env:GITHUB_REPOSITORY" --verify-tag --draft
-          --title "NaiBox $env:GITHUB_REF_NAME"
+          --title "NaiBox for Windows $($env:GITHUB_REF_NAME -replace '^windows-', '')"
           --notes "下载 NaiBox-windows-x64.zip，全部解压后双击 NaiBox.exe。"
           --generate-notes
