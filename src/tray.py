@@ -1,19 +1,21 @@
 """Windows notification area for the existing SEU-WLAN monitor."""
 from datetime import datetime
 import subprocess
+import sys
 import time
 
-import win32api
-import win32con as c
-import win32event
-import win32gui as gui
+if sys.platform == 'win32':
+    import win32api
+    import win32con as c
+    import win32event
+    import win32gui as gui
 
 from health import display_units
 from runtime import ICON, PANEL
 
 TITLE = 'NaiBox-东南大学校园网工具箱'
 CLASS = 'SEU_WLAN_Tray_v1'
-CALLBACK = c.WM_APP + 1
+CALLBACK = (c.WM_APP + 1) if sys.platform == 'win32' else 0
 
 
 def describe(data, now, *, details=False):
@@ -115,3 +117,7 @@ def run(stop, log, latest):
             gui.DestroyIcon(icon)
             gui.DestroyWindow(hwnd)
             gui.UnregisterClass(CLASS, wc.hInstance)
+
+
+if sys.platform != 'win32':
+    from linux.tray import open_panel, run

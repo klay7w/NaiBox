@@ -1,6 +1,7 @@
 """Compact controls and charts for the SEU-WLAN panel."""
 from datetime import datetime, timedelta
 import math
+import sys
 
 from PySide6.QtCore import Qt, QRectF, QPoint, QPointF, QSize, QVariantAnimation, QPropertyAnimation, QEasingCurve
 from PySide6.QtGui import QColor, QPainter, QPen, QLinearGradient, QPainterPath, QFont, QPixmap, QIcon
@@ -59,6 +60,11 @@ QListWidget#accountList::item {padding:9px 7px; border-bottom:1px solid #eef0f4;
 QListWidget#accountList::item:selected {background:#eff5ff; border-radius:8px; border:0;}
 QToolTip {background:#20252d; color:white; padding:5px; border:0;}
 '''
+if sys.platform != 'win32':
+    STYLE = STYLE.replace(
+        "'Microsoft YaHei UI'",
+        "'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'Ubuntu', sans-serif",
+    )
 
 PATHS = {
     '选中': 'M4 12l5 5L20 6',
@@ -342,7 +348,7 @@ class Trend(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        font = QFont('Segoe UI')
+        font = QFont('Segoe UI' if sys.platform == 'win32' else 'Sans Serif')
         font.setPixelSize(11)
         p.setFont(font)
         left, top = (3, 4) if self.mini else (40, 13)
@@ -457,7 +463,7 @@ class DailyBars(QWidget):
             p.setBrush(QColor(BLUE if n==peak else '#9ac0fc' if n else '#e3e9f1'))
             p.drawRoundedRect(QRectF((i+.13)*step,45-height,.74*step,height),2,2)
         p.setPen(QColor(MUTED))
-        font = QFont('Segoe UI')
+        font = QFont('Segoe UI' if sys.platform == 'win32' else 'Sans Serif')
         font.setPixelSize(11)
         p.setFont(font)
         fmt = '%Y/%m' if self.months else '%m/%d'

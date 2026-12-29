@@ -10,14 +10,17 @@ from statistics import median
 import subprocess
 import sys
 import time
-import winreg
 import webbrowser
 
-import pywintypes
-import pythoncom
-from win32com.propsys import propsys, pscon
-from win32com.shell import shell
-from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings
+if sys.platform == 'win32':
+    import winreg
+    import pywintypes
+    import pythoncom
+    from win32com.propsys import propsys, pscon
+    from win32com.shell import shell
+else:
+    from linux import desktop as linux_desktop
+from PySide6.QtCore import Qt, QObject, QTimer, QThread, Signal, QSettings
 from PySide6.QtGui import QIcon, QPalette, QColor, QCursor
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QToolTip, QListWidgetItem,
                                QInputDialog, QDialog, QFileDialog,
@@ -31,7 +34,7 @@ import monitor
 import tray
 import wireless
 from quickstart import QuickStart
-from runtime import MONITOR, PANEL, VERSION
+from runtime import LOCAL, MONITOR, PANEL, VERSION
 from widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
 
@@ -45,6 +48,9 @@ DAY_LABELS = [f'近 {day} 天' for day in DAYS]
 
 
 def taskbar_icon(window):
+    if sys.platform != 'win32':
+        QApplication.instance().setDesktopFileName('naibox')
+        return
     # Tell Explorer how to display and reopen this window independently of pythonw.exe.
     store = propsys.SHGetPropertyStoreForWindow(int(window.winId()),propsys.IID_IPropertyStore)
     properties = {
@@ -64,7 +70,11 @@ def taskbar_icon(window):
 
 def start():
     if not monitor.running():
-        subprocess.Popen(MONITOR, creationflags=subprocess.CREATE_NO_WINDOW)
+        if sys.platform == 'win32':
+            subprocess.Popen(MONITOR, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            subprocess.Popen(MONITOR, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def since(days):
@@ -97,7 +107,7 @@ class Reader(QThread):
             try:
                 self.wifi = diagnose.wlan_events(now-30*health.DAY)
                 self.warning = ''
-            except pywintypes.error:
+            except (pywintypes.error if sys.platform == 'win32' else (OSError, RuntimeError)):
                 self.warning = '系统事件不可用，仅显示助手记录'
             self.checked = now
         try:
@@ -135,7 +145,8 @@ class Check(QThread):
 
 def number(text='—', size=20):
     w = label(text)
-    w.setStyleSheet(f"font:600 {size}px 'Segoe UI', 'Microsoft YaHei UI'; color:{INK};")
+    family = "'Segoe UI', 'Microsoft YaHei UI'" if sys.platform == 'win32' else "'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'Ubuntu', sans-serif"
+    w.setStyleSheet(f"font:600 {size}px {family}; color:{INK};")
     return w
 
 
@@ -1112,24 +1123,31 @@ class Dashboard(QWidget):
             login.addWidget(w)
         login.addWidget(button('保存并启用自动认证',self.save,'primary'))
         self.remove = button('停用并删除凭据',self.forget,'link')
-        row(login,label('Windows 凭据管理器',12,MUTED),None,self.remove)
+        cred_hint = 'Windows 凭据管理器' if sys.platform == 'win32' else '系统密钥环'
+        row(login,label(cred_hint,12,MUTED),None,self.remove)
         body.addWidget(panel)
         panel, options = card()
         options.addWidget(label('通用',14,INK,True))
         startup = Switch('登录后启动监测',self.autostart)
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN) as key:
-                startup.setChecked(winreg.QueryValueEx(key,KEY)[0] == STARTUP)
-        except FileNotFoundError:
-            pass
-        row(options,label('登录 Windows 后启动监测'),None,startup)
+        if sys.platform == 'win32':
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN) as key:
+                    startup.setChecked(winreg.QueryValueEx(key,KEY)[0] == STARTUP)
+            except FileNotFoundError:
+                pass
+            startup_label = '登录 Windows 后启动监测'
+        else:
+            startup.setChecked(linux_desktop.autostart_enabled(MONITOR))
+            startup_label = '登录后启动监测'
+        row(options,label(startup_label),None,startup)
         rule(options)
         self.unit = Picker(['MB/s','Mbps'])
         self.unit.setCurrentText(self.prefs.value('unit','MB/s'))
         self.unit.currentTextChanged.connect(lambda u:self.prefs.setValue('unit',u))
         row(options,label('实时网速单位'),None,self.unit)
         rule(options)
-        row(options,label('诊断日志'),None,button('打开  ↗',lambda: subprocess.Popen(['notepad.exe',str(monitor.LOG)]),'link'))
+        open_log = (lambda: subprocess.Popen(['notepad.exe',str(monitor.LOG)])) if sys.platform == 'win32' else (lambda: linux_desktop.open_log(monitor.LOG))
+        row(options,label('诊断日志'),None,button('打开  ↗',open_log,'link'))
         body.addWidget(panel)
         panel, about = card()
         row(about, label('NaiBox',14,INK,True), label('v'+VERSION,12,MUTED), None,
@@ -1146,6 +1164,9 @@ class Dashboard(QWidget):
         self.password.clear()
 
     def autostart(self, checked):
+        if sys.platform != 'win32':
+            linux_desktop.set_autostart(checked, MONITOR, tray.ICON, LOCAL)
+            return
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
             if checked:
                 winreg.SetValueEx(key,KEY,0,winreg.REG_SZ,STARTUP)
@@ -1175,7 +1196,8 @@ class Dashboard(QWidget):
             self.password.clear()
 
     def forget(self):
-        if QMessageBox.question(self,'停用自动认证','删除本程序保存的 Windows 凭据？诊断仍会继续。',
+        prompt = '删除本程序保存的 Windows 凭据？诊断仍会继续。' if sys.platform == 'win32' else '删除本程序保存的系统密钥环凭据？诊断仍会继续。'
+        if QMessageBox.question(self,'停用自动认证',prompt,
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             auth.forget()
             self.refresh()
@@ -1247,10 +1269,14 @@ class Dashboard(QWidget):
     def connect_wifi(self):
         expected = self.wifi
         if not expected or (expected[1] != diagnose.SSID and expected[2] is None):
-            try:
-                os.startfile('ms-settings:network-wifi')
-            except OSError:
-                self.notice.setText('请打开 Windows 设置 → 网络和 Internet → Wi-Fi')
+            if sys.platform == 'win32':
+                try:
+                    os.startfile('ms-settings:network-wifi')
+                except OSError:
+                    self.notice.setText('请打开 Windows 设置 → 网络和 Internet → Wi-Fi')
+                    self.notice.show()
+            elif not linux_desktop.open_wifi_settings():
+                self.notice.setText('请打开系统设置 → Wi-Fi')
                 self.notice.show()
             return
         current = expected[1]
@@ -1373,12 +1399,21 @@ class Dashboard(QWidget):
 
 def main():
     smoke = '--smoke-test' in sys.argv
-    if not smoke and tray.gui.FindWindow(None,tray.TITLE):
-        tray.open_panel()
-        return
-    shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    if not smoke:
+        if sys.platform == 'win32':
+            if tray.gui.FindWindow(None,tray.TITLE):
+                tray.open_panel()
+                return
+        elif linux_desktop.focus_existing_panel():
+            return
+    if sys.platform == 'win32':
+        shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     app = QApplication(sys.argv)
-    app.setApplicationName(tray.TITLE)
+    if sys.platform == 'win32':
+        app.setApplicationName(tray.TITLE)
+    else:
+        app.setApplicationName('NaiBox')
+        app.setDesktopFileName('naibox')
     app.setApplicationVersion(VERSION)
     app.setWindowIcon(QIcon(str(tray.ICON)))
     app.setStyle('Fusion')
@@ -1391,6 +1426,17 @@ def main():
     app.setStyleSheet(STYLE)
     window = Dashboard()
     taskbar_icon(window)
+    if sys.platform != 'win32' and not smoke:
+        class _Wake(QObject):
+            requested = Signal()
+        wake = _Wake(window)
+        def _bring_to_front():
+            window.showNormal()
+            window.raise_()
+            window.activateWindow()
+        wake.requested.connect(_bring_to_front)
+        cleanup = linux_desktop.start_panel_listener(wake.requested.emit)
+        app.aboutToQuit.connect(cleanup)
     if smoke:
         from tempfile import TemporaryDirectory
         window.close()

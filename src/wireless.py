@@ -1,9 +1,11 @@
 """Windows controls limited to the saved SEU-WLAN profile."""
 import re
+import sys
 import time
 from typing import NamedTuple
 
-from diagnose import NAME, PROFILE, SSID, adapters, decode, field, missing_ssid, run
+if sys.platform == 'win32':
+    from diagnose import NAME, PROFILE, SSID, adapters, decode, field, missing_ssid, run
 
 RADIO_OFF = re.compile(r'(?mi)^\s*(?:(?:Radio status|无线电状态|無線電狀態)\s*[:：]\s*)?'
                        r'(?:(?:Hardware|Software) +Off|(?:硬件|软件|硬體|軟體) *(?:关闭|關閉))\s*$')
@@ -135,3 +137,7 @@ def change(action, expected):
         if (updated.ssid == SSID) == (action == 'connect'):
             return updated
     raise RuntimeError('未确认连接变化，请检查无线信号和已保存的网络')
+
+
+if sys.platform != 'win32':
+    from linux.wireless import change, status

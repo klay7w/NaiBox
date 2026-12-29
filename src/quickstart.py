@@ -1,4 +1,5 @@
 """Four live setup steps on the network page."""
+import sys
 import time
 from ipaddress import IPv4Address
 
@@ -142,13 +143,14 @@ class QuickStart(QFrame):
         self.watch.setEnabled(w.toggle.isEnabled())
         self.connect_btn.setText(w.connect_btn.text())
         self.login.setText('开启自动认证' if w.remove.isEnabled() else '设置自动认证')
+        os_name = 'Windows' if sys.platform == 'win32' else '系统'
         first = '选择「连接」接入 SEU-WLAN。'
         if w.wifi_unknown:
-            first = '无线状态未知，请检查 Windows 的 Wi-Fi 设置。'
+            first = f'无线状态未知，请检查 {os_name} 的 Wi-Fi 设置。'
         elif not w.wifi:
             first = '正在检测无线连接…'
         elif w.wifi[2] is None:
-            first = '请在 Windows 中开启 Wi-Fi 并连接 SEU-WLAN。'
+            first = f'请在 {os_name} 中开启 Wi-Fi 并连接 SEU-WLAN。'
         hints = [
             '已连接 SEU-WLAN' if connected else first,
             '校园网账号已在线' if account == '在线' else '使用校园网账号登录学校认证页面。',
@@ -160,7 +162,7 @@ class QuickStart(QFrame):
         elif auto:
             hints[3] = '自动重连已开启。开启自动认证后，账号掉线时可自动登录。'
         elif login and not w.auto_wifi.isEnabled():
-            hints[3] = '自动认证已开启。请先在 Windows 中连接一次 SEU-WLAN，再开启自动重连。'
+            hints[3] = f'自动认证已开启。请先在 {os_name} 中连接一次 SEU-WLAN，再开启自动重连。'
         elif login:
             hints[3] = '自动认证已开启。开启自动重连后，Wi-Fi 断开时可自动连接。'
         if login and w.pause.text():

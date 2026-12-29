@@ -1,5 +1,6 @@
 """On-demand SEU self-service with its own local browser profile."""
 import re
+import sys
 from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import sync_playwright, Error, TimeoutError
@@ -14,8 +15,12 @@ LISTS = {'在线': DASHBOARD+'/getOnlineList', '绑定': SERVICE+'service/getMac
 
 
 def open_profile(pw, *, headless=False):
-    return pw.chromium.launch_persistent_context(PROFILE,channel=CHANNEL,headless=headless,timeout=12000,
-                                                args=['--no-proxy-server'],accept_downloads=False)
+    if sys.platform == 'win32':
+        return pw.chromium.launch_persistent_context(PROFILE,channel=CHANNEL,headless=headless,timeout=12000,
+                                                    args=['--no-proxy-server'],accept_downloads=False)
+    from linux import browser as linux_browser
+    return linux_browser.launch_persistent_context(pw,PROFILE,channel=CHANNEL,headless=headless,timeout=12000,
+                                                   args=['--no-proxy-server'],accept_downloads=False)
 
 
 def read_page(page):

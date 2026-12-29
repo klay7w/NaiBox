@@ -6,16 +6,18 @@ import re
 import statistics
 import struct
 import subprocess
+import sys
 from urllib.request import getproxies
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-import win32api
-import win32evtlog as evt
+if sys.platform == 'win32':
+    import win32api
+    import win32evtlog as evt
 
-SYSTEM = Path(win32api.GetSystemDirectory())
+    SYSTEM = Path(win32api.GetSystemDirectory())
 PORTAL = 'https://w.seu.edu.cn/'
 STATUS = PORTAL + 'drcom/chkstatus?callback=seucheck'
 PROBE = 'http://www.msftconnecttest.com/connecttest.txt'
@@ -251,6 +253,11 @@ def wlan_events(since):
 def iter_events(query):
     while batch := evt.EvtNext(query, 64):
         yield from batch
+
+
+if sys.platform != 'win32':
+    from linux.diagnose import (checkup, fetch, network, octets, parse_ping,
+                                ping, run, wlan_events)
 
 
 if __name__ == '__main__':

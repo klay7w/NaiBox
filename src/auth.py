@@ -1,9 +1,13 @@
 """One guarded submission through the university's own login page."""
+import sys
 import time
 from urllib.parse import urlsplit
 
-import pywintypes
-import win32cred
+if sys.platform == 'win32':
+    import pywintypes
+    import win32cred
+else:
+    from linux import auth_store, browser as linux_browser
 from playwright.sync_api import sync_playwright
 
 import diagnose as net
@@ -42,9 +46,12 @@ def set_enabled(enabled):
 
 
 def save(user, password):
-    win32cred.CredWrite(dict(Type=win32cred.CRED_TYPE_GENERIC, TargetName=TARGET,
-                            UserName=user, CredentialBlob=password,
-                            Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE), 0)
+    if sys.platform == 'win32':
+        win32cred.CredWrite(dict(Type=win32cred.CRED_TYPE_GENERIC, TargetName=TARGET,
+                                UserName=user, CredentialBlob=password,
+                                Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE), 0)
+    else:
+        auth_store.save(TARGET, user, password)
     PAUSED.unlink(missing_ok=True)
     ENABLED.with_suffix('.disabled').unlink(missing_ok=True)
     ENABLED.write_text('')
@@ -53,11 +60,14 @@ def save(user, password):
 def forget():
     ENABLED.unlink(missing_ok=True)
     ENABLED.with_suffix('.disabled').unlink(missing_ok=True)
-    try:
-        win32cred.CredDelete(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
-    except pywintypes.error as e:
-        if e.winerror != 1168:
-            raise
+    if sys.platform == 'win32':
+        try:
+            win32cred.CredDelete(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
+        except pywintypes.error as e:
+            if e.winerror != 1168:
+                raise
+    else:
+        auth_store.delete(TARGET)
     PAUSED.unlink(missing_ok=True)
 
 
@@ -98,7 +108,10 @@ def login(ip, stopping=lambda: False, *, adapter=None):
             return route.abort()
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel=CHANNEL, args=['--no-proxy-server'], timeout=15000)
+        if sys.platform == 'win32':
+            browser = pw.chromium.launch(channel=CHANNEL, args=['--no-proxy-server'], timeout=15000)
+        else:
+            browser = linux_browser.launch(pw, channel=CHANNEL, args=['--no-proxy-server'], timeout=15000)
         context = browser.new_context(service_workers='block', accept_downloads=False)
         context.route('**/*', guard)
         context.route_web_socket('**/*', lambda ws: ws.close())
@@ -109,10 +122,14 @@ def login(ip, stopping=lambda: False, *, adapter=None):
         page.wait_for_function("typeof window.ee === 'function'")
         if not allowed(page.url) or cancelled() or net.account(ip) != '离线':
             return '状态变化，取消登录'
-        cred = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
+        if sys.platform == 'win32':
+            cred = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
+            username, password = cred['UserName'], cred['CredentialBlob'].decode('utf-16-le')
+        else:
+            username, password = auth_store.read(TARGET)
         ready = True
-        page.locator(USER).fill(cred['UserName'])
-        page.locator(PASSWORD).fill(cred['CredentialBlob'].decode('utf-16-le'))
+        page.locator(USER).fill(username)
+        page.locator(PASSWORD).fill(password)
         page.locator(BUTTON).click()
         for _ in range(5):
             page.wait_for_timeout(1200)

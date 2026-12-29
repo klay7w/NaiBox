@@ -7,9 +7,15 @@ from threading import Thread
 import time
 from datetime import datetime
 
-import pywintypes
-import win32api
-import win32event
+if sys.platform == 'win32':
+    import pywintypes
+    import win32api
+    import win32event
+    _WLAN_LOG_ERRORS = (pywintypes.error,)
+else:
+    from linux import diagnose as linux_diagnose
+    from linux import ipc as linux_ipc
+    _WLAN_LOG_ERRORS = ()
 
 import auth
 import diagnose as net
@@ -116,7 +122,19 @@ def attempt(data, stopping=lambda: False):
     return check
 
 
-def monitor(stop):
+def _is_stopped(stop):
+    if sys.platform == 'win32':
+        return win32event.WaitForSingleObject(stop, 0) == 0
+    return stop.is_set()
+
+
+def _wait_stop(stop, delay):
+    if sys.platform == 'win32':
+        return win32event.WaitForSingleObject(stop, delay * 1000) == 0
+    return stop.wait(delay)
+
+
+def monitor(stop, watcher=None):
     logger.setLevel(logging.INFO)
     logger.addHandler(RotatingFileHandler(LOG, maxBytes=4_000_000, backupCount=4, encoding='utf-8'))
     record(action='启动监测')
@@ -131,24 +149,24 @@ def monitor(stop):
         try:
             data = net.sample()
             try:
-                events = net.wlan_events(since)
+                events = net.wlan_events(since) if watcher is None else watcher.drain()
                 for event in events:
-                    if datetime.fromisoformat(event['time']).timestamp() <= start:
+                    if watcher is not None or datetime.fromisoformat(event['time']).timestamp() <= start:
                         record(**event)
                         recovery.adapter = None
                         if event['event'] == '8001':
                             recovery.pending = None
                 since = start
-            except pywintypes.error as e:
+            except _WLAN_LOG_ERRORS as e:
                 data['wlan_log_error'] = e.winerror
             record(**data)
             if data.get('account') == '在线':
                 auth.PAUSED.unlink(missing_ok=True)
-            if win32event.WaitForSingleObject(stop, 0) != 0:
+            if not _is_stopped(stop):
                 recovery.check(data, time.monotonic())
                 if eligible(previous, data):
                     latest = dict(data, time=datetime.now().isoformat(timespec='seconds'), state='正在自动认证')
-                    data = attempt(data, lambda: win32event.WaitForSingleObject(stop, 0) == 0)
+                    data = attempt(data, lambda: _is_stopped(stop))
             previous = data
         except Exception as e:
             data = dict(state='采样异常/' + type(e).__name__)
@@ -163,13 +181,15 @@ def monitor(stop):
         except PermissionError:
             pass  # The status window may briefly hold the file open.
         delay = 4 if data['state'] == '校园网账号离线' else 10
-        if win32event.WaitForSingleObject(stop, delay * 1000) == 0:
+        if _wait_stop(stop, delay):
             icon.join(timeout=2)
             record(action='停止监测')
             break
 
 
 def running(stop=False):
+    if sys.platform != 'win32':
+        return linux_ipc.running(stop=stop)
     try:
         handle = win32event.OpenEvent(2, False, STOP)
     except pywintypes.error as e:
@@ -184,10 +204,19 @@ def running(stop=False):
 def main():
     if '--stop' in sys.argv:
         running(stop=True)
-    else:
+    elif sys.platform == 'win32':
         event = win32event.CreateEvent(None, True, False, STOP)
         if win32api.GetLastError() != 183:
             monitor(event)
+    else:
+        stop = linux_ipc.acquire()
+        if stop is not None:
+            watcher = linux_diagnose.EventWatcher()
+            try:
+                monitor(stop, watcher)
+            finally:
+                watcher.close()
+                stop.close()
 
 
 if __name__ == '__main__':
