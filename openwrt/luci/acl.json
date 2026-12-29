@@ -1,0 +1,7 @@
+{
+	"luci-app-naibox": {
+		"description": "NaiBox SEU-WLAN dashboard",
+		"read": { "ubus": { "naibox": [ "status", "history" ] } },
+		"write": { "ubus": { "naibox": [ "change", "save" ] } }
+	}
+}
