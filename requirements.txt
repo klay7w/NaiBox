@@ -1,3 +1,4 @@
 pywin32==312; sys_platform == "win32"
 playwright==1.63.0
-PySide6-Essentials==6.12.1
+PySide6-Essentials==6.12.1; sys_platform != "linux"
+PySide6-Essentials==6.9.3; sys_platform == "linux"

@@ -19,9 +19,10 @@ def copy_licenses(app):
         shutil.copyfile(Path(sys.base_prefix) / 'LICENSE.txt', notices / 'Python.txt')
     else:
         version = sysconfig.get_python_version()
-        license_file = Path(f'/usr/share/doc/libpython{version}/copyright')
-        if license_file.exists():
-            shutil.copyfile(license_file, notices / 'Python.txt')
+        license_file = Path(sysconfig.get_path('stdlib')) / 'LICENSE.txt'
+        if not license_file.exists():
+            license_file = Path(f'/usr/share/doc/libpython{version}/copyright')
+        shutil.copyfile(license_file, notices / 'Python.txt')
     packages = ['playwright', 'pyee', 'greenlet', 'typing-extensions', 'pyinstaller']
     if sys.platform == 'win32':
         packages.append('pywin32')

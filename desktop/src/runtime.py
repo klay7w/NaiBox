@@ -5,7 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 WINDOWS = sys.platform == 'win32'
-VERSION = '1.0.4' if WINDOWS else '1.1.0-beta.2'
+VERSION = '1.0.4' if WINDOWS else '1.1.0-beta.3'
 FROZEN = getattr(sys, 'frozen', False)
 REPO = ROOT.parents[1]
 if WINDOWS:

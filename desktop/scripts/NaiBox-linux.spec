@@ -11,7 +11,7 @@ unused = ('PySide6/Qt/plugins/generic/', 'PySide6/Qt/plugins/egldeviceintegratio
           'PySide6/Qt/plugins/networkinformation/', 'PySide6/Qt/plugins/tls/',
           'PySide6/Qt/lib/libQt6EglF')
 a.binaries = [item for item in a.binaries if not item[0].startswith(unused)
-              and ('/platforms/' not in item[0] or item[0].endswith(('libqxcb.so', 'libqwayland.so')))
+              and ('/platforms/' not in item[0] or item[0].endswith(('libqxcb.so', 'libqwayland-generic.so', 'libqwayland-egl.so')))
               and ('/imageformats/' not in item[0] or item[0].endswith(('libqico.so', 'libqsvg.so')))]
 # PyInstaller stores the symlinks for the EGLFS libraries in the data list.
 unused = ('libQt6EglF', 'PySide6/Qt/translations/', 'playwright/driver/package/.local-browsers/',
