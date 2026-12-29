@@ -33,4 +33,4 @@ py -3.14 -m venv .venv
 
 Windows 发布时更新 `desktop/src/runtime.py` 中的 Windows 版本号，测试后提交并推送 main。给对应提交打同版本的 `v主版本.次版本.修订号` 标签并推送。GitHub Actions 会在 Windows 上复测、构建并创建 Release 草稿。核对说明和附件后发布，保留 `NaiBox-windows-x64.zip` 文件名以便首页直链生效。
 
-Linux 单独更新同一文件中的 Linux 版本号。首个测试版使用标签 `linux-v1.1.0-beta.1`，后续递增为 `beta.2`、`beta.3`。手动创建 GitHub Release，勾选 **This is a pre-release**，附上 Linux 压缩包和校验文件。等真实 Linux 桌面验证校园网连接、认证、重连和账户查询后，再构建 `linux-v1.1.0` 正式版。仅含 Linux 附件的发布不要设为 Latest，以保留首页的 Windows 下载直链。
+Linux 单独更新同一文件中的 Linux 版本号，同步更新 README 下载链接和 Linux 安装指南。当前测试版标签为 `linux-v1.1.0-beta.2`。手动创建 GitHub Release，勾选 **This is a pre-release**，附上 Linux 压缩包和校验文件。等真实 Linux 桌面验证校园网连接、认证、重连和账户查询后，再构建 `linux-v1.1.0` 正式版。仅含 Linux 附件的发布不要设为 Latest，以保留首页的 Windows 下载直链。

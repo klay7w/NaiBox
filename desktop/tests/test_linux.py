@@ -20,6 +20,86 @@ PROFILE = ['connection.uuid:campus', 'connection.interface-name:', 'connection.a
 
 @unittest.skipIf(runtime.WINDOWS, 'Linux API')
 class LinuxTests(unittest.TestCase):
+    def test_nmcli_escaping_and_cached_scan(self):
+        self.assertEqual(wireless.split_terse(r'a\:b:c\\:d'), ['a:b', 'c\\', 'd'])
+        with patch.object(wireless, 'nm', side_effect=[DEVICE, AP]) as nm:
+            self.assertEqual(wireless.interfaces()[0]['wifi'], SSID)
+            self.assertEqual(nm.call_args.args[-2:], ('--rescan', 'no'))
+
+    def test_radio_and_nmcli_errors(self):
+        with patch.object(wireless, 'nm', side_effect=[['wlan0:wifi:unavailable:'], ['disabled']]):
+            with self.assertRaisesRegex(RuntimeError, '飞行模式'):
+                wireless.status()
+        for code, message, expected in [(1, 'Not authorized', '权限'), (8, '', '服务'), (3, '', '超时')]:
+            with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], code, '', message)):
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    wireless.nm('device')
+
+    def test_connect_rechecks_without_reissuing_command(self):
+        idle = Wifi('wlan0', '', True, 'campus')
+        online = idle._replace(ssid=SSID)
+        with patch.object(wireless, 'status', side_effect=[idle, idle, online]), \
+                patch.object(wireless, 'nm') as nm, patch.object(time, 'sleep'):
+            self.assertEqual(wireless.change('connect', idle), online)
+            nm.assert_called_once_with('connection', 'up', 'uuid', 'campus', 'ifname', 'wlan0')
+
+    def test_monitor_events_require_campus_uuid(self):
+        from linux import events
+        state = {}
+        def feed(status):
+            return events.parse_monitor_line('wlan0: ' + status, state)
+        with patch.object(events, 'nm', return_value=DEVICE), \
+                patch.object(events, 'campus_profiles', side_effect=[[], [{'connection.uuid':'campus'}],
+                                                                    [{'connection.uuid':'campus'}]]):
+            feed("using connection 'SEU-WLAN'")
+            self.assertIsNone(feed('connected'))
+            feed("using connection '宿舍'")
+            self.assertEqual(feed('connected'), '8001')
+            self.assertIsNone(feed('connected'))
+            self.assertEqual(feed('disconnected'), '8003')
+            self.assertIsNone(feed('disconnected'))
+            feed("using connection '宿舍'")
+            self.assertEqual(feed('connection failed'), '8002')
+
+    def test_monitor_falls_back_after_exit(self):
+        from linux import events
+        import io
+        with patch.object(events, 'campus_devices', return_value={'wlan0':True}), \
+                patch.object(events, 'wlan_events', return_value=[]) as journal, \
+                patch.object(subprocess, 'Popen') as popen:
+            popen.return_value.stdout = io.StringIO('wlan0: disconnected\n')
+            with events.watch() as drain:
+                for _ in range(100):
+                    rows = drain(1)
+                    if rows:
+                        break
+                    time.sleep(.01)
+                self.assertEqual([row['event'] for row in rows], ['8003'])
+                for _ in range(100):
+                    if not drain(2) and journal.called:
+                        break
+                    time.sleep(.01)
+                journal.assert_called_with(2)
+            self.assertTrue(popen.return_value.stdout.closed)
+
+    def test_monitor_and_journal_deduplicate_per_device(self):
+        live = dict(source='nmcli', event='8003', adapter='wlan0', time='2026-01-01T00:00:01.050+00:00')
+        journal = dict(live, source='NetworkManager', time='2026-01-01T00:00:01.010+00:00')
+        rows = health.combine([live, dict(live, adapter='wlan1')], [journal], 1767225610)
+        self.assertEqual([(r['source'],r['adapter']) for r in rows], [('NetworkManager','wlan0'),('nmcli','wlan1')])
+
+    def test_edge_before_snap_wrapper(self):
+        with tempfile.TemporaryDirectory() as folder:
+            wrapper = Path(folder) / 'chromium-browser'
+            wrapper.write_text('#!/bin/sh\nexec /snap/bin/chromium "$@"\n')
+            self.assertTrue(runtime.is_snap(str(wrapper)))
+        pw = SimpleNamespace(chromium=SimpleNamespace(executable_path='/missing'))
+        edge = '/usr/bin/microsoft-edge-stable'
+        with patch.object(os.path, 'isfile', return_value=True), \
+                patch.object(os, 'access', side_effect=lambda p,_: p in (edge, '/usr/bin/google-chrome')), \
+                patch.object(runtime, 'is_snap', side_effect=lambda p: p != edge):
+            self.assertEqual(runtime.browser_options(pw), {'executable_path':edge})
+
     def test_connection_and_ipv4(self):
         cfg = ['GENERAL.CON-UUID:campus', 'IP4.ADDRESS[1]:10.1.2.3/24', 'IP4.GATEWAY:10.1.2.1', 'IP4.DNS[1]:10.1.2.2']
         with patch.object(wireless, 'nm', side_effect=[DEVICE, AP, PROFILE, DEVICE, AP]), \
@@ -148,10 +228,13 @@ class LinuxTests(unittest.TestCase):
             self.assertEqual(probes.ping('a','b'), ('1.5ms', [0.7, 2.3, None]))
             run.return_value.stdout = b'3 packets transmitted, 0 received'
             self.assertEqual(probes.ping('a','b'), ('无响应', [None]*3))
+            run.return_value.stdout = b'time< 1ms\n3 packets transmitted, 1 received'
+            self.assertEqual(probes.ping('a','b')[1], [1.0, None, None])
             run.return_value.stdout = b''
             self.assertEqual(probes.ping('a','b'), ('探测失败', []))
         self.assertEqual(len(probes.octets('lo')), 2)
         self.assertIsNone(probes.octets('no-such-device'))
+        self.assertIsNone(probes.octets('/sys/class/net/lo'))
 
     def test_autostart_uses_monitor_command(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(system, 'AUTOSTART', Path(folder)/'naibox.desktop'), \

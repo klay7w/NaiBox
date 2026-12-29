@@ -4,16 +4,16 @@
 
 ## 运行测试包
 
-下载同一版本的压缩包和校验文件，在 Linux 文件系统中校验并解压。以下以第一版测试包为例。已安装 Chrome 或 Chromium 的桌面可以直接试用，不需要安装 Python 或 Node.js。
+从 [Linux Beta 2 发布页](https://github.com/klay7w/NaiBox/releases/tag/linux-v1.1.0-beta.2) 下载压缩包和校验文件，在 Linux 文件系统中校验并解压。测试包面向 Ubuntu 22.04 x86_64 及兼容桌面，需要 glibc 2.34 或更高版本。Ubuntu 20.04 默认环境无法直接运行此包。无需安装 Python 或 Node.js。
 
 ~~~sh
-sha256sum -c NaiBox-linux-x64-v1.1.0-beta.1.tar.xz.sha256
-tar -xf NaiBox-linux-x64-v1.1.0-beta.1.tar.xz
+sha256sum -c NaiBox-linux-x64-v1.1.0-beta.2.tar.xz.sha256
+tar -xf NaiBox-linux-x64-v1.1.0-beta.2.tar.xz
 cd NaiBox
 ./NaiBox
 ~~~
 
-自动认证和账户查询优先使用 Playwright 对应版本的 Chromium，其次尝试系统 Chrome 或 Chromium。若缺少浏览器或系统浏览器不兼容，退出面板后运行一次 `./setup.sh`。脚本联网安装一份 Chromium 供两项功能共用，随后在临时浏览器配置中检查面板和浏览器。脚本不修改系统软件包。若浏览器仍缺少系统库，可在支持的发行版上运行 `./_internal/playwright/driver/node ./_internal/playwright/driver/package/cli.js install-deps chromium`。该命令可能请求管理员权限。
+自动认证和账户查询优先使用 Playwright 对应版本的 Chromium，其次尝试系统 Chrome、Edge 或 Chromium，最后尝试 Snap 版。若缺少浏览器或系统浏览器不兼容，退出面板后运行一次 `./setup.sh`。脚本联网安装一份 Chromium 供两项功能共用，随后在临时浏览器配置中检查面板和浏览器。脚本不修改系统软件包。若浏览器仍缺少系统库，可在支持的发行版上运行 `./_internal/playwright/driver/node ./_internal/playwright/driver/package/cli.js install-deps chromium`。该命令可能请求管理员权限。
 
 Ubuntu 桌面缺少诊断、密钥环工具或中文字体时，可运行 `sudo apt install iw curl iputils-ping libsecret-tools fonts-wqy-zenhei`。不要用 sudo 运行 NaiBox。
 
@@ -27,7 +27,7 @@ python3 -m venv ~/.venvs/naibox
 . ~/.venvs/naibox/bin/activate
 python -m pip install -r requirements.txt
 python -m playwright install --with-deps --no-shell chromium
-python desktop/src/control.pyw
+./NaiBox.sh
 ~~~
 
 ## 运行条件
@@ -39,6 +39,7 @@ python desktop/src/control.pyw
 
 ## 无线诊断与历史
 
+- 后台通过 `nmcli monitor` 监听连接变化，用配置 UUID 核实校园网。监听不可用时回退到系统日志，账户状态仍定期采样。
 - 「连接详情」用 `iw dev … link` 读取当前收发链路速率，从 MCS 标志识别 802.11n、ac、ax、be。数值会随信号和驱动变化，和实际下载速度含义不同。驱动未报告或读取时接入点发生变化，未知字段显示为「—」。
 - 「网络体检」显示当前 NetworkManager 配置的随机硬件地址策略。跟随系统设置时无法仅凭配置确定本次连接是否更换了地址。
 - 「统计」合并助手记录和当前用户能读取的 NetworkManager 日志，最多查询近 30 天内最近 5000 条激活与状态变化记录。只纳入能通过配置 UUID 确认属于 SEU-WLAN 的连接、失败和断开事件。已删除的配置、日志轮转和权限限制可能导致历史记录不完整。没有系统日志时仍可查看助手采样。

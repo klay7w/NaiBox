@@ -13,7 +13,8 @@ def run(worker, log, latest):
     from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
     app = QApplication([])
-    app.setApplicationName(TITLE)
+    app.setApplicationName('NaiBox')
+    app.setDesktopFileName('naibox')
     app.setQuitOnLastWindowClosed(False)
     icon = QSystemTrayIcon(QIcon(str(ICON)))
     menu = QMenu()

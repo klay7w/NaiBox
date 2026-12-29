@@ -112,9 +112,26 @@ def combine(rows, wireless, now):
     for r in rows + wireless:
         if 'event' in r:
             t = datetime.fromisoformat(r['time']).timestamp()
-            events[t, r['event']] = dict(r, ts=t)
+            events[t, r['event'], r.get('adapter', '')] = dict(r, ts=t)
         else:
             samples.append(r)
+    # Prefer the journal's reason when nmcli reported the same transition slightly later.
+    live = defaultdict(deque)
+    journal = defaultdict(deque)
+    for key in sorted(events):
+        row = events[key]
+        source = row.get('source')
+        if source in ('nmcli', 'NetworkManager') and row.get('adapter'):
+            group = row['adapter'], row['event']
+            (live if source == 'nmcli' else journal)[group].append(key)
+    for group, keys in live.items():
+        matches = journal[group]
+        for key in keys:
+            while matches and matches[0][0] < key[0] - 2:
+                matches.popleft()
+            if matches and matches[0][0] <= key[0] + 2:
+                matches.popleft()
+                del events[key]
     result = sorted((r for r in samples + list(events.values()) if now-30*DAY <= r['ts'] <= now),
                     key=lambda r: r['ts'])
     window = deque()

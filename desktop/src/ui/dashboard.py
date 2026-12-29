@@ -1352,7 +1352,9 @@ def main():
         server = system.panel_server(app)
         if server is None:
             return
-    app.setApplicationName(tray.TITLE)
+    app.setApplicationName(tray.TITLE if WINDOWS else 'NaiBox')
+    if not WINDOWS:
+        app.setDesktopFileName('naibox')
     app.setApplicationVersion(VERSION)
     app.setWindowIcon(QIcon(str(tray.ICON)))
     app.setStyle('Fusion')

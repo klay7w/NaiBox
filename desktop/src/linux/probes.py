@@ -86,6 +86,8 @@ def settings(data):
 
 
 def octets(adapter):
+    if not adapter or '/' in adapter or adapter in ('.', '..'):
+        return None
     folder = Path('/sys/class/net') / adapter / 'statistics'
     try:
         return tuple(int((folder / key).read_text()) for key in ('rx_bytes', 'tx_bytes'))
@@ -99,7 +101,7 @@ def ping(ip, gateway):
     reply = run('ping', '-4', '-n', '-I', ip, '-c', '3', '-W', '1', gateway)
     if b'3 packets transmitted' not in reply.stdout:
         return '探测失败', []
-    values = [float(v) for v in re.findall(rb'time[=<]([\d.]+) ms', reply.stdout)]
+    values = [float(v) for v in re.findall(rb'time[=<]\s*(\d+(?:\.\d+)?)\s*ms', reply.stdout, re.I)]
     if not values:
         return ('无响应', [None] * 3) if b' 0 received' in reply.stdout else ('探测失败', [])
     delay = median(values)
@@ -173,6 +175,6 @@ def wlan_events(since):
                 when = datetime.fromtimestamp(stamp).astimezone()
             except (ValueError, OverflowError, OSError):
                 continue
-            events.append({'time': when.isoformat(timespec='microseconds'),
+            events.append({'time': when.isoformat(timespec='microseconds'), 'adapter': device[1],
                            'event': code, 'source': 'NetworkManager', 'reason': '' if reason == 'none' else reason})
     return events

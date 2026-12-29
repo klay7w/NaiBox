@@ -5,7 +5,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent
 WINDOWS = sys.platform == 'win32'
-VERSION = '1.0.4' if WINDOWS else '1.1.0-beta.1'
+VERSION = '1.0.4' if WINDOWS else '1.1.0-beta.2'
 FROZEN = getattr(sys, 'frozen', False)
 REPO = ROOT.parents[1]
 if WINDOWS:
@@ -33,13 +33,32 @@ if WINDOWS and not FROZEN:
     MONITOR = [python, str(REPO / 'src' / 'monitor.py')]
 
 
+def is_snap(path):
+    executable = Path(path)
+    if '/snap/' in path or '/snap/' in str(executable.resolve()):
+        return True
+    try:
+        with executable.open('rb') as handle:
+            head = handle.read(1024)
+    except OSError:
+        return False
+    return head.startswith(b'#!') and b'snap' in head.lower()
+
+
 def browser_options(pw):
     if WINDOWS:
         return {'channel': CHANNEL}
     # One full Chromium handles both interactive queries and headless authentication.
     if not os.access(pw.chromium.executable_path, os.X_OK):
-        for path in ('/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/chromium',
+        snap = None
+        for path in ('/usr/bin/google-chrome-stable', '/usr/bin/google-chrome',
+                     '/usr/bin/microsoft-edge-stable', '/usr/bin/microsoft-edge', '/usr/bin/chromium',
                      '/usr/bin/chromium-browser', '/snap/bin/chromium'):
             if os.path.isfile(path) and os.access(path, os.X_OK):
+                if is_snap(path):
+                    snap = snap or path
+                    continue
                 return {'executable_path': path}
+        if snap:
+            return {'executable_path': snap}
     return {'channel': 'chromium'}

@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 from threading import Event, Thread
 
+from linux.events import watch
 from runtime import DATA, MONITOR
 
 KEYSTORE = '系统密钥环 (Secret Service)'
@@ -67,17 +68,18 @@ def run(monitor, log, latest):
             return
         STOP.unlink(missing_ok=True)
         stop = Event()
-        if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
-            monitor(stop, latest)
-            return
-        from linux import tray
-        worker = Thread(target=monitor, args=(stop, latest))
-        worker.start()
-        try:
-            tray.run(worker, log, lambda: latest.data)
-        finally:
-            stop.set()
-            worker.join()
+        with watch() as events:
+            if not os.environ.get('DISPLAY') and not os.environ.get('WAYLAND_DISPLAY'):
+                monitor(stop, latest, events)
+                return
+            from linux import tray
+            worker = Thread(target=monitor, args=(stop, latest, events))
+            worker.start()
+            try:
+                tray.run(worker, log, lambda: latest.data)
+            finally:
+                stop.set()
+                worker.join()
 
 
 def wait(stop, seconds=0):

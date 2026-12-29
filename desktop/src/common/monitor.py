@@ -110,7 +110,7 @@ def attempt(data, stopping=lambda: False):
     return check
 
 
-def monitor(stop, latest):
+def monitor(stop, latest, events_since=net.wlan_events):
     logger.setLevel(logging.INFO)
     logger.addHandler(RotatingFileHandler(LOG, maxBytes=4_000_000, backupCount=4, encoding='utf-8'))
     record(action='启动监测')
@@ -122,9 +122,9 @@ def monitor(stop, latest):
         try:
             data = net.sample()
             try:
-                events = net.wlan_events(since)
+                events = events_since(since)
                 for event in events:
-                    if datetime.fromisoformat(event['time']).timestamp() <= start:
+                    if event.get('source') == 'nmcli' or datetime.fromisoformat(event['time']).timestamp() <= start:
                         record(**event)
                         recovery.adapter = None
                         if event['event'] == '8001':
