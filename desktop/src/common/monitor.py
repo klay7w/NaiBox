@@ -39,6 +39,8 @@ def stalled(data):
 def wired_stalled(data):
     if not net.is_wired(data) or data.get('wifi') != net.WIRED or not data.get('adapter'):
         return False
+    if data.get('addresses_ok') is False:
+        return False
     ip = data.get('ip') or ''
     if not ip or ip.startswith('169.254.'):
         return True

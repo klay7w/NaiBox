@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ from common import WIRED, auth, campus, diagnose as net, health, monitor, toolti
 import runtime
 from ui import dashboard, quickstart
 
-windows = unittest.skipUnless(runtime.WINDOWS, 'Windows API')
+windows = unittest.skipUnless(sys.platform == 'win32', 'Windows-only')
 NOW = int(time.time())
 
 
@@ -31,6 +32,8 @@ class ConnectionConfigTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(runtime, 'CONNECTION', self.config_path))
+        stack.enter_context(patch.object(runtime, 'WIRED_SUPPORTED', True))
+        stack.enter_context(patch.object(probes, 'WIRED_SUPPORTED', True))
 
     def test_defaults_and_atomic_persistence(self):
         self.assertEqual(runtime.connection_config(),
@@ -95,7 +98,8 @@ class ConnectionConfigTests(unittest.TestCase):
             json.dumps({'mode': 'wired', 'adapter': 'eth0', 'interval': 30, 'portal': 'wuxi', 'wired_renew': True}),
             encoding='utf-8',
         )
-        with patch.object(runtime, 'WIRED_SUPPORTED', False):
+        with patch.object(runtime, 'WIRED_SUPPORTED', False), \
+                patch.object(probes, 'WIRED_SUPPORTED', False):
             self.assertFalse(runtime.supports_wired())
             self.assertFalse(net.supports_wired())
             cfg = runtime.connection_config()
@@ -441,6 +445,58 @@ class WiredProbeTests(unittest.TestCase):
             preferred = probes.network()
             self.assertEqual(preferred['adapter'], 'Ethernet 2')
             self.assertTrue(preferred['has_route'])
+            self.assertTrue(preferred['addresses_ok'])
+
+    def test_addresses_probe_failure_never_triggers_dhcp_renew(self):
+        runtime.save_connection('wired', '', wired_renew=True)
+
+        failure_modes = [
+            ('timeout', 28, b''),
+            ('nonzero_error', 1, b'Access is denied.'),
+            ('unparseable_output', 0, b'Unexpected netsh output without headers'),
+            ('empty_output', 0, b'   \r\n'),
+        ]
+
+        for label, addr_code, addr_stdout in failure_modes:
+            with self.subTest(failure=label):
+                ipconfig_calls = []
+
+                def fake_run(name, *args, **kwargs):
+                    if name == 'ipconfig':
+                        ipconfig_calls.append((args, kwargs))
+                        return SimpleNamespace(returncode=0, stdout=b'')
+                    if name == 'netsh' and args == ('interface', 'ipv4', 'show', 'addresses'):
+                        return SimpleNamespace(returncode=addr_code, stdout=addr_stdout)
+                    return self._mock_netsh('', self.EN_IFACES)(name, *args)
+
+                recovery = monitor.LinkRecovery()
+                with patch.object(probes, 'run', side_effect=fake_run), \
+                        patch.object(net, 'run', side_effect=fake_run):
+                    probed = probes.network()
+                    self.assertEqual(probed['adapter'], '以太网')
+                    self.assertEqual(probed['wifi'], WIRED)
+                    self.assertFalse(probed['has_route'])
+                    self.assertFalse(probed['addresses_ok'])
+
+                    sampled = net.sample()
+                    self.assertEqual(sampled['adapter'], '以太网')
+                    self.assertFalse(sampled['addresses_ok'])
+                    self.assertEqual(sampled['state'], '有线地址探测失败')
+                    self.assertFalse(monitor.wired_stalled(sampled))
+
+                    # Must never accumulate stall time or renew even well past 60s
+                    for t in (0, 20, 40, 60, 120, 200):
+                        recovery.check(sampled, t)
+                    self.assertEqual(ipconfig_calls, [])
+                    self.assertIsNone(recovery.adapter)
+
+                    # Even if a confirmed stall started earlier, a probe failure resets stall tracking without renewing
+                    confirmed_missing = dict(sampled, addresses_ok=True, ip='', state='有线已连接，未获取 IPv4')
+                    recovery.check(confirmed_missing, 300)
+                    recovery.check(confirmed_missing, 330)
+                    recovery.check(sampled, 360)
+                    self.assertEqual(ipconfig_calls, [])
+                    self.assertIsNone(recovery.adapter)
 
 
 class WiredFlowTests(unittest.TestCase):
@@ -452,6 +508,8 @@ class WiredFlowTests(unittest.TestCase):
         for module, name in [(auth, 'ENABLED'), (auth, 'PAUSED'), (monitor, 'LAST')]:
             stack.enter_context(patch.object(module, name, Path(temp.name) / name))
         stack.enter_context(patch.object(runtime, 'CONNECTION', Path(temp.name) / 'connection.json'))
+        stack.enter_context(patch.object(runtime, 'WIRED_SUPPORTED', True))
+        stack.enter_context(patch.object(probes, 'WIRED_SUPPORTED', True))
         stack.enter_context(patch.object(auth, 'TARGET', 'SEU-WiredTest-' + uuid.uuid4().hex))
         runtime.save_connection('wired', '以太网')
         auth.ENABLED.touch()
@@ -842,6 +900,8 @@ class WiredDashboardTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.temp = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.object(runtime, 'CONNECTION', self.temp / 'connection.json'))
+        self.stack.enter_context(patch.object(runtime, 'WIRED_SUPPORTED', True))
+        self.stack.enter_context(patch.object(probes, 'WIRED_SUPPORTED', True))
         self.stack.enter_context(patch.object(dashboard.Reader, 'start'))
         self.stack.enter_context(patch.object(dashboard.WirelessTask, 'start'))
         self.stack.enter_context(patch.object(dashboard.WiredTask, 'start'))
@@ -1005,7 +1065,8 @@ class WiredDashboardTests(unittest.TestCase):
             json.dumps({'mode': 'wired', 'adapter': 'eth0', 'interval': 30, 'portal': 'wuxi', 'wired_renew': True}),
             encoding='utf-8',
         )
-        with patch.object(runtime, 'WIRED_SUPPORTED', False):
+        with patch.object(runtime, 'WIRED_SUPPORTED', False), \
+                patch.object(probes, 'WIRED_SUPPORTED', False):
             w = dashboard.Dashboard()
             self.addCleanup(w.close)
             w.setAttribute(Qt.WA_DontShowOnScreen)

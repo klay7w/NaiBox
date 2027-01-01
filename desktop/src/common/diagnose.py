@@ -87,6 +87,8 @@ def checkup(title):
     result.extend(probes.settings(data))
     result.append(('系统代理', '已配置' if any(k in getproxies() for k in ('http', 'https', 'all')) else '未检测到'))
     ip = data['ip']
+    if data.get('addresses_ok') is False:
+        return result + [('地址探测', '无法读取 IPv4 配置')]
     if not ip or ip.startswith('169.254.'):
         return result + [('地址异常', '检查 DHCP 与有线连接' if wired else '检查 DHCP 与无线连接')]
     def test(url):
@@ -144,6 +146,8 @@ def sample():
     if wired:
         if data.get('wifi') != WIRED:
             return dict(data, state='未连接有线网络')
+        if data.get('addresses_ok') is False:
+            return dict(data, state='有线地址探测失败')
     else:
         if data['wifi'] == UNKNOWN_WIFI:
             return dict(data, state=UNKNOWN_WIFI)

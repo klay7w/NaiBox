@@ -183,6 +183,7 @@ def wired_candidates(connected_only=True):
     if_reply = run('netsh', 'interface', 'ipv4', 'show', 'interfaces')
     addrs = parse_ipv4_addresses(decode(addr_reply.stdout)) if not addr_reply.returncode and addr_reply.stdout.strip() else {}
     states = parse_ipv4_interfaces(decode(if_reply.stdout)) if not if_reply.returncode and if_reply.stdout.strip() else {}
+    addresses_ok = not addr_reply.returncode and bool(addrs)
     if not addrs and not states:
         return []
     wifi = wlan_names()
@@ -199,7 +200,7 @@ def wired_candidates(connected_only=True):
             continue
         state = states.get(name)
         connected = state['connected'] if state is not None else bool(info['ip'] and info['gateway'])
-        has_route = valid_wired_ip(info['ip']) and valid_wired_ip(info['gateway'])
+        has_route = addresses_ok and valid_wired_ip(info['ip']) and valid_wired_ip(info['gateway'])
         if connected_only and not connected:
             continue
         metric = state['metric'] if state is not None else info['metric']
@@ -211,6 +212,7 @@ def wired_candidates(connected_only=True):
             'metric': metric,
             'connected': connected,
             'has_route': has_route,
+            'addresses_ok': addresses_ok,
             '_order': order,
         })
     candidates.sort(key=lambda item: (
@@ -239,7 +241,7 @@ def wired_network(details=False, adapter=None):
         return {'mode': 'wired', 'wifi': '未连接有线网络'}
     data = dict(mode='wired', wifi=WIRED, adapter=match['adapter'], bssid='', band='',
                 signal='', channel='', ip=match['ip'], gateway=match['gateway'],
-                has_route=match['has_route'])
+                has_route=match['has_route'], addresses_ok=match['addresses_ok'])
     if details:
         desc, rx, tx = link_details(match['adapter'])
         data.update(model=desc or match['adapter'], radio='', rx=rx, tx=tx,
