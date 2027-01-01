@@ -102,12 +102,14 @@ class QuickStart(QFrame):
         body.addWidget(self.success)
 
     def on_mode_changed(self, index):
+        if not diagnose.supports_wired():
+            return
         mode = 'wired' if index == 1 else 'wifi'
         if mode != self.home.conn_mode:
             self.home.set_connection_mode(mode)
 
     def on_adapter_changed(self, index):
-        if self.home.conn_mode != 'wired' or index < 0:
+        if not diagnose.supports_wired() or self.home.conn_mode != 'wired' or index < 0:
             return
         adapter = self.home.adapter_from_picker(self.adapter_picker, index)
         if adapter != self.home.conn_adapter:
@@ -115,12 +117,15 @@ class QuickStart(QFrame):
 
     def sync_connection_controls(self):
         w = self.home
-        wired = w.conn_mode == 'wired'
+        supported = diagnose.supports_wired()
+        wired = supported and w.conn_mode == 'wired'
+        self.mode_tabs.setVisible(supported)
         self.mode_tabs.blockSignals(True)
         self.mode_tabs.setCurrentIndex(1 if wired else 0)
         self.mode_tabs.blockSignals(False)
         self.adapter_box.setVisible(wired)
-        w.populate_adapter_picker(self.adapter_picker)
+        if supported:
+            w.populate_adapter_picker(self.adapter_picker)
 
     def initialize(self):
         prefs = self.home.prefs
@@ -185,7 +190,8 @@ class QuickStart(QFrame):
 
     def refresh(self, account):
         w = self.home
-        wired = w.conn_mode == 'wired'
+        wired = diagnose.supports_wired() and w.conn_mode == 'wired'
+        auto_supported = w.auto_login_supported() if wired else True
         self.sync_connection_controls()
         connected = w.is_connected()
         account = self.account_status(connected,account)
@@ -195,16 +201,17 @@ class QuickStart(QFrame):
         self.watch.setEnabled(w.toggle.isEnabled())
         self.connect_btn.setText(w.connect_btn.text())
         self.login.setText('开启自动认证' if w.remove.isEnabled() else '设置自动认证')
-        self.step_titles[3].setText('开启自动认证' if wired else '开启自动重连与认证')
+        self.step_titles[3].setText(('开启自动认证' if auto_supported else '自动认证说明（仅 HTTPS）') if wired else '开启自动重连与认证')
         if wired:
             adapter = w.active_adapter()
             first = f'已连接有线网络（{adapter}）' if connected and adapter else '已连接有线网络' if connected else (
                 '未检测到可用有线连接，请插入网线并检查以太网网卡。' if w.wired_checked else '正在检测有线网络…')
-            fourth = (
-                '自动认证已开启，有线网定时断网或账号掉线后将自动重新登录。'
-                if login else
-                '有线以太网无需 Wi-Fi 自动重连；开启「自动认证」后，遇到定时断网或账号掉线将自动重新登录。'
-            )
+            if not auto_supported:
+                fourth = '当前为 HTTP 认证入口，仅支持状态监测与手动认证，不会自动填充保存的密码（仅 HTTPS 入口支持自动认证）。'
+            elif login:
+                fourth = '自动认证已开启，HTTPS 认证页定时断网或账号掉线后将自动重新登录（HTTP 入口仅支持手动认证）。'
+            else:
+                fourth = '有线以太网无需 Wi-Fi 自动重连；开启「自动认证」后，HTTPS 认证页定时断网或账号掉线将自动重新登录（HTTP 入口仅支持手动认证）。'
         else:
             first = '选择「连接」接入 SEU-WLAN。'
             if w.wifi_unknown:
@@ -224,7 +231,7 @@ class QuickStart(QFrame):
                 fourth = '自动认证已开启。请先在系统中连接一次 SEU-WLAN，再开启自动重连。'
             elif login:
                 fourth = '自动认证已开启。开启自动重连后，Wi-Fi 断开时可自动连接。'
-        if login and w.pause.text():
+        if login and auto_supported and w.pause.text():
             fourth += '自动认证状态为「' + w.pause.text() + '」。'
         hints = [
             first,
@@ -234,7 +241,7 @@ class QuickStart(QFrame):
         ]
         if not WINDOWS and account != '在线':
             hints[1] = '点击「手动认证」，用系统默认浏览器登录校园网。'
-        done = [connected, connected and account == '在线', w.running, login if wired else (auto and login)]
+        done = [connected, connected and account == '在线', w.running, (login or not auto_supported) if wired else (auto and login)]
         count = sum(done)
         self.progress.setText(f'已完成 {count}/4')
         for i,(mark,hint) in enumerate(self.steps):
@@ -247,7 +254,7 @@ class QuickStart(QFrame):
             hint.setText(hints[i])
         primary = True
         for action,complete in [(self.connect_btn,connected or wired),(self.portal,done[1]),(self.watch,w.running),
-                                (self.reconnect,auto or wired),(self.login,login)]:
+                                (self.reconnect,auto or wired),(self.login,login or not auto_supported)]:
             action.setVisible(not complete)
             if complete:
                 continue

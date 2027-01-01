@@ -27,6 +27,7 @@ INTERVALS = (10, 30, 60)
 DEFAULT_INTERVAL = 10
 PORTALS = ('auto', 'nanjing', 'wuxi')
 DEFAULT_PORTAL = 'auto'
+WIRED_SUPPORTED = WINDOWS
 ICON = (ROOT if FROZEN else REPO / 'assets') / 'NaiBox.ico'
 CHANNEL = 'msedge' if WINDOWS and FROZEN else None
 PROFILE = LOCAL / ('SelfServiceEdge' if CHANNEL else 'SelfService')
@@ -38,6 +39,10 @@ else:
 MONITOR = PANEL + ['--monitor']
 if WINDOWS and not FROZEN:
     MONITOR = [python, str(REPO / 'src' / 'monitor.py')]
+
+
+def supports_wired():
+    return bool(WIRED_SUPPORTED)
 
 
 def connection_config():
@@ -53,6 +58,9 @@ def connection_config():
             raw_renew = data.get('wired_renew', False)
             renew = raw_renew if type(raw_renew) is bool else False
             if mode in MODES:
+                if mode == 'wired' and not supports_wired():
+                    mode = 'wifi'
+                    adapter = ''
                 return {'mode': mode, 'adapter': adapter.strip() if isinstance(adapter, str) else '',
                         'interval': interval, 'portal': portal, 'wired_renew': renew}
     except (OSError, ValueError):
@@ -89,6 +97,8 @@ def stale_after(interval=None):
 def save_connection(mode='wifi', adapter='', interval=None, portal=None, wired_renew=None):
     if mode not in MODES:
         raise ValueError('不支持的连接方式')
+    if mode == 'wired' and not supports_wired():
+        raise ValueError('当前平台不支持有线模式')
     existing = connection_config()
     if interval is None:
         interval = existing['interval']

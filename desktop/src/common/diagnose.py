@@ -11,6 +11,7 @@ import runtime
 
 network = probes.network
 wired_adapters = getattr(probes, 'wired_adapters', lambda: [])
+WIRED_SUPPORTED = bool(getattr(probes, 'WIRED_SUPPORTED', False))
 octets = probes.octets
 ping = probes.ping
 wlan_events = probes.wlan_events
@@ -39,6 +40,18 @@ def portal(wired=None, ip=''):
     if not wired:
         return PORTAL
     return resolve_wired_portal(ip)
+
+
+def supports_wired():
+    return bool(getattr(probes, 'WIRED_SUPPORTED', False) and runtime.supports_wired())
+
+
+def is_https_portal(url):
+    return url == PORTAL and str(url).startswith('https://')
+
+
+def auto_login_supported(wired=None, ip=''):
+    return is_https_portal(portal(wired=wired, ip=ip))
 
 
 def status_url(wired=None, ip=''):
@@ -140,6 +153,8 @@ def sample():
         ip = str(ipaddress.IPv4Address(data['ip']))
     except ValueError:
         return dict(data, state='有线已连接，未获取 IPv4' if wired else '无线已连接，未获取 IPv4')
+    if wired and ip.startswith('169.254.'):
+        return dict(data, state='有线已连接，未获取有效 IPv4')
     with ThreadPoolExecutor(3) as pool:
         gw = pool.submit(ping, ip, data['gateway'])
         auth = pool.submit(account, ip, wired=wired) if wired else pool.submit(account, ip)

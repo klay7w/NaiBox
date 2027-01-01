@@ -56,40 +56,27 @@ def forget():
     PAUSED.unlink(missing_ok=True)
 
 
+def supports_auto_login(portal_url):
+    u = urlsplit(str(portal_url or ''))
+    return (u.scheme == 'https' and u.hostname == 'w.seu.edu.cn'
+            and u.port in (None, 443) and not u.username and not u.password)
+
+
 def allowed(url, *, wired=False, portal=None):
+    if portal is not None and not supports_auto_login(portal):
+        return False
     u = urlsplit(url)
     path = u.path.lower()
-    query = u.query.lower()
-    if portal is None:
-        portal = net.WIRED_PORTAL if wired else net.PORTAL
-    if portal == net.WIRED_PORTAL:
-        return (u.scheme == 'http' and u.hostname == '10.9.10.100' and
-                u.port in (None, 80, 801, 803) and not u.username and not u.password and
-                'logout' not in path and 'logout' not in query and
-                'unbind' not in path and 'unbind' not in query and
-                not path.rstrip('/').endswith('/f.htm'))
-    if portal == net.PORTAL:
-        return (u.scheme == 'https' and u.hostname == 'w.seu.edu.cn' and
-                u.port in (None, 443, 804) and not u.username and not u.password and
-                'logout' not in path)
-    return False
+    return (u.scheme == 'https' and u.hostname == 'w.seu.edu.cn' and
+            u.port in (None, 443, 804) and not u.username and not u.password and
+            'logout' not in path)
 
 
-def _login_request(target, wired, portal=None):
-    if portal is None:
-        portal = net.WIRED_PORTAL if wired else net.PORTAL
-    path = target.path.rstrip('/').lower()
-    if portal == net.PORTAL:
-        if path == '/eportal/portal/login':
-            return target.port == 804
+def _login_request(target, wired=False, portal=None):
+    if portal is not None and not supports_auto_login(portal):
         return None
-    if portal == net.WIRED_PORTAL:
-        if path == '/eportal/portal/login':
-            return target.port in (801, 803)
-        if path == '/drcom/login':
-            return target.port in (None, 80)
-        if path == '/eportal' and 'a=login' in target.query.lower():
-            return target.port in (801, 803)
+    if target.path.rstrip('/').lower() == '/eportal/portal/login':
+        return target.port == 804
     return None
 
 
@@ -98,6 +85,8 @@ def login(ip, stopping=lambda: False, *, adapter=None):
     ready = False
     wired = net.is_wired(net.network())
     portal_url = net.portal(wired=wired, ip=ip)
+    if not supports_auto_login(portal_url) or not allowed(portal_url, wired=wired, portal=portal_url):
+        return 'HTTP 认证页不支持自动认证，请手动登录'
     button = WIRED_BUTTON if wired else BUTTON
 
     def cancelled():
@@ -139,10 +128,7 @@ def login(ip, stopping=lambda: False, *, adapter=None):
         page.set_default_timeout(12000)
         page.goto(portal_url, wait_until='domcontentloaded')
         page.locator(button).first.wait_for()
-        if portal_url == net.WIRED_PORTAL:
-            page.wait_for_function("typeof window.ee === 'function' || !document.querySelector('form[onsubmit*=\"ee(\"]')")
-        else:
-            page.wait_for_function("typeof window.ee === 'function'")
+        page.wait_for_function("typeof window.ee === 'function'")
         if not allowed(page.url, wired=wired, portal=portal_url) or cancelled() or net.account(ip) != '离线':
             return '状态变化，取消登录'
         user, password = credentials.read(TARGET)

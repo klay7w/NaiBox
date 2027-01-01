@@ -12,6 +12,8 @@ from statistics import median
 from common import SSID, UNKNOWN_WIFI
 from linux.wireless import campus_profiles, interfaces, nm
 
+WIRED_SUPPORTED = False
+
 
 def run(name, *args):
     try:
@@ -49,7 +51,7 @@ def mac_mode(cfg):
             'never':'已关闭', 'default':'跟随系统设置'}.get(mode, '未确认')
 
 
-def network(details=False):
+def network(details=False, mode=None, adapter=None):
     try:
         devices = interfaces()
         data = devices[0]

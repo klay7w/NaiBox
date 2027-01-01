@@ -43,6 +43,8 @@ def wired_stalled(data):
     if not ip or ip.startswith('169.254.'):
         return True
     failures = ('curl-6', 'curl-7', 'curl-28')
+    if not data.get('gateway') and all(data.get(k) in failures for k in ('external', 'backup', 'campus')):
+        return True
     return (data.get('ping') in ('无响应', '无网关')
             and data.get('account', '').removeprefix('未知/') in failures
             and all(data.get(k) in failures for k in ('external', 'backup', 'campus')))
@@ -125,6 +127,7 @@ def eligible(previous, current):
     return (previous.get('state') == current['state'] == '校园网账号离线'
             and net.is_campus_link(current) and previous.get('wifi') == current.get('wifi')
             and current.get('ip')
+            and net.auto_login_supported(wired=net.is_wired(current), ip=current.get('ip', ''))
             and previous.get('adapter') == current.get('adapter')
             and previous.get('ip') == current['ip'] and auth.ENABLED.exists()
             and not auth.PAUSED.exists() and not auth.resume_at()

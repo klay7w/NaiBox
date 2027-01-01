@@ -90,6 +90,34 @@ class ConnectionConfigTests(unittest.TestCase):
         self.assertEqual(runtime.connection_config(),
                          {'mode': 'wired', 'adapter': '以太网', 'interval': 10, 'portal': 'auto', 'wired_renew': False})
 
+    def test_saved_wired_config_falls_back_to_wifi_when_unsupported(self):
+        self.config_path.write_text(
+            json.dumps({'mode': 'wired', 'adapter': 'eth0', 'interval': 30, 'portal': 'wuxi', 'wired_renew': True}),
+            encoding='utf-8',
+        )
+        with patch.object(runtime, 'WIRED_SUPPORTED', False):
+            self.assertFalse(runtime.supports_wired())
+            self.assertFalse(net.supports_wired())
+            cfg = runtime.connection_config()
+            self.assertEqual(cfg, {'mode': 'wifi', 'adapter': '', 'interval': 30, 'portal': 'wuxi', 'wired_renew': True})
+            self.assertEqual(runtime.connection_mode(), 'wifi')
+            with self.assertRaises(ValueError):
+                runtime.save_connection('wired', 'eth0')
+
+    def test_linux_probes_network_accepts_mode_and_adapter_without_type_error(self):
+        from linux import probes as linux_probes
+
+        self.assertFalse(linux_probes.WIRED_SUPPORTED)
+        device = {'adapter': 'wlan0', 'wifi': net.SSID, 'profile': 'campus',
+                  'bssid': '11:22:33:44:55:66', 'band': '5 GHz', 'signal': '90%', 'channel': '36'}
+        cfg = ['GENERAL.CON-UUID:campus', 'IP4.ADDRESS[1]:10.1.2.3/24', 'IP4.GATEWAY:10.1.2.1']
+        with patch.object(linux_probes, 'interfaces', return_value=[dict(device)]), \
+                patch.object(linux_probes, 'nm', return_value=cfg):
+            result = linux_probes.network(details=False, mode='wired', adapter='eth0')
+        self.assertEqual(result['wifi'], net.SSID)
+        self.assertEqual(result['adapter'], 'wlan0')
+        self.assertEqual(result['ip'], '10.1.2.3')
+
     @windows
     def test_windows_edge_fallback_when_chromium_missing(self):
         pw = SimpleNamespace(chromium=SimpleNamespace(executable_path=r'Z:\missing\chrome.exe'))
@@ -295,6 +323,125 @@ class WiredProbeTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, '失败'):
             probes.renew_wired('以太网')
 
+    def test_connected_wired_without_route_retains_adapter_and_triggers_renew_e2e(self):
+        runtime.save_connection('wired', '', wired_renew=True)
+
+        scenarios = [
+            (
+                'apipa_no_gateway',
+                (
+                    'Configuration for interface "ProxyTUN"\r\n'
+                    '    IP Address:                           198.18.0.1\r\n'
+                    '    Default Gateway:                      198.18.0.2\r\n'
+                    '    InterfaceMetric:                      0\r\n\r\n'
+                    'Configuration for interface "以太网"\r\n'
+                    '    DHCP enabled:                         Yes\r\n'
+                    '    IP Address:                           169.254.12.34\r\n'
+                    '    InterfaceMetric:                      25\r\n\r\n'
+                    'Configuration for interface "WLAN"\r\n'
+                    '    IP Address:                           10.10.0.5\r\n'
+                    '    Default Gateway:                      10.10.0.1\r\n'
+                    '    InterfaceMetric:                      10\r\n'
+                ),
+                self.EN_IFACES,
+                '169.254.12.34',
+                '有线已连接，未获取有效 IPv4',
+            ),
+            (
+                'missing_ip_only_in_interfaces',
+                (
+                    'Configuration for interface "ProxyTUN"\r\n'
+                    '    IP Address:                           198.18.0.1\r\n'
+                    '    Default Gateway:                      198.18.0.2\r\n'
+                    '    InterfaceMetric:                      0\r\n\r\n'
+                    'Configuration for interface "Loopback Pseudo-Interface 1"\r\n'
+                    '    IP Address:                           127.0.0.1\r\n'
+                    '    InterfaceMetric:                      75\r\n'
+                ),
+                self.EN_IFACES,
+                '',
+                '有线已连接，未获取 IPv4',
+            ),
+            (
+                'valid_ip_missing_gateway',
+                (
+                    'Configuration for interface "ProxyTUN"\r\n'
+                    '    IP Address:                           198.18.0.1\r\n'
+                    '    Default Gateway:                      198.18.0.2\r\n'
+                    '    InterfaceMetric:                      0\r\n\r\n'
+                    'Configuration for interface "以太网"\r\n'
+                    '    DHCP enabled:                         Yes\r\n'
+                    '    IP Address:                           10.9.200.42\r\n'
+                    '    InterfaceMetric:                      25\r\n'
+                ),
+                self.EN_IFACES,
+                '10.9.200.42',
+                '网关及校内探测异常，检查有线链路',
+            ),
+        ]
+
+        for label, addrs_out, ifaces_out, expected_ip, expected_state in scenarios:
+            with self.subTest(case=label):
+                ipconfig_calls = []
+
+                def fake_run(name, *args, **kwargs):
+                    if name == 'ipconfig':
+                        ipconfig_calls.append((args, kwargs))
+                        return SimpleNamespace(returncode=0, stdout=b'')
+                    if name == 'curl':
+                        return SimpleNamespace(returncode=28, stdout=b'')
+                    return self._mock_netsh(addrs_out, ifaces_out)(name, *args)
+
+                recovery = monitor.LinkRecovery()
+                with patch.object(probes, 'run', side_effect=fake_run), \
+                        patch.object(net, 'run', side_effect=fake_run):
+                    probed = probes.network()
+                    self.assertEqual(probed['adapter'], '以太网')
+                    self.assertEqual(probed['wifi'], WIRED)
+                    self.assertEqual(probed['ip'], expected_ip)
+                    self.assertFalse(probed['has_route'])
+
+                    sampled = net.sample()
+                    self.assertEqual(sampled['adapter'], '以太网')
+                    self.assertEqual(sampled['state'], expected_state)
+
+                    for t in (0, 20, 40, 59):
+                        recovery.check(sampled, t)
+                    self.assertEqual(ipconfig_calls, [])
+
+                    recovery.check(sampled, 60)
+                    self.assertEqual(ipconfig_calls, [(('/renew', '以太网'), {'timeout': 15})])
+
+                    # 300s cooldown blocks another renew until t=360
+                    for t in (300, 320, 340, 359):
+                        recovery.check(sampled, t)
+                    self.assertEqual(len(ipconfig_calls), 1)
+
+                    recovery.check(sampled, 360)
+                    self.assertEqual(len(ipconfig_calls), 2)
+
+        # When both a routed Ethernet and an APIPA Ethernet are connected, auto-selection prefers the routed one
+        dual_addrs = (
+            'Configuration for interface "以太网"\r\n'
+            '    DHCP enabled:                         Yes\r\n'
+            '    IP Address:                           169.254.12.34\r\n'
+            '    InterfaceMetric:                      10\r\n\r\n'
+            'Configuration for interface "Ethernet 2"\r\n'
+            '    DHCP enabled:                         Yes\r\n'
+            '    IP Address:                           10.9.200.42\r\n'
+            '    Default Gateway:                      10.9.200.254\r\n'
+            '    InterfaceMetric:                      35\r\n'
+        )
+        dual_ifaces = (
+            'Idx     Met         MTU          State                Name\r\n'
+            ' 12          10        1500  connected     以太网\r\n'
+            ' 14          35        1500  connected     Ethernet 2\r\n'
+        )
+        with patch.object(probes, 'run', side_effect=self._mock_netsh(dual_addrs, dual_ifaces)):
+            preferred = probes.network()
+            self.assertEqual(preferred['adapter'], 'Ethernet 2')
+            self.assertTrue(preferred['has_route'])
+
 
 class WiredFlowTests(unittest.TestCase):
     def setUp(self):
@@ -340,35 +487,84 @@ class WiredFlowTests(unittest.TestCase):
         runtime.save_connection('wired', '以太网', portal='auto')
 
     def test_wired_auth_allowlist(self):
-        for ok in [
+        self.assertTrue(auth.supports_auto_login(net.PORTAL))
+        self.assertFalse(auth.supports_auto_login(net.WIRED_PORTAL))
+        self.assertFalse(auth.supports_auto_login('http://w.seu.edu.cn/'))
+        self.assertFalse(auth.supports_auto_login('https://example.org/'))
+
+        for blocked in [
             'http://10.9.10.100/',
             'http://10.9.10.100/a79.htm',
             'http://10.9.10.100:80/drcom/login?test=1',
             'http://10.9.10.100:801/eportal/?c=ACSetting&a=Login',
             'http://10.9.10.100:803/eportal/portal/login',
-            'http://10.9.10.100:803/eportal/portal/page/loadConfig',
-        ]:
-            self.assertTrue(auth.allowed(ok, wired=True), ok)
-            self.assertTrue(auth.allowed(ok, wired=True, portal=net.WIRED_PORTAL), ok)
-            self.assertFalse(auth.allowed(ok, wired=True, portal=net.PORTAL), ok)
-            self.assertFalse(auth.allowed(ok), ok)
-        for blocked in [
             'https://10.9.10.100/',
-            'http://10.9.10.100/F.htm',
-            'http://10.9.10.100/f.htm',
-            'http://10.9.10.100:801/eportal/?c=ACSetting&a=Logout&ver=1.0',
-            'http://10.9.10.100:803/eportal/portal/logout',
-            'http://10.9.10.100:803/eportal/portal/mac/unbind',
-            'http://10.9.10.100:804/eportal/portal/login',
-            'http://10.9.10.100.example.org/',
-            'https://w.seu.edu.cn/',
-            'http://user:pass@10.9.10.100/',
+            'http://w.seu.edu.cn/',
+            'https://w.seu.edu.cn/logout',
+            'https://w.seu.edu.cn.example.org/',
+            'https://user:pass@w.seu.edu.cn/',
         ]:
             self.assertFalse(auth.allowed(blocked, wired=True), blocked)
-        # Nanjing portal allowlist accepts w.seu.edu.cn and rejects arbitrary/Wuxi portals
+            self.assertFalse(auth.allowed(blocked, wired=True, portal=net.WIRED_PORTAL), blocked)
+            self.assertFalse(auth.allowed(blocked, wired=True, portal=net.PORTAL), blocked)
+            self.assertFalse(auth.allowed(blocked), blocked)
+
+        # Only verifiable HTTPS w.seu.edu.cn portal is accepted for auto-login
+        self.assertTrue(auth.allowed('https://w.seu.edu.cn/', wired=True, portal=net.PORTAL))
         self.assertTrue(auth.allowed('https://w.seu.edu.cn:804/eportal/portal/login', wired=True, portal=net.PORTAL))
-        self.assertFalse(auth.allowed('http://10.9.10.100/', wired=True, portal=net.PORTAL))
+        self.assertFalse(auth.allowed('https://w.seu.edu.cn/', wired=True, portal=net.WIRED_PORTAL))
         self.assertFalse(auth.allowed('https://example.org/', wired=True, portal='https://example.org/'))
+
+    def test_http_portal_never_reads_credentials_or_launches_playwright(self):
+        # Case 1: portal='auto' on 10.9.* resolves to http://10.9.10.100/
+        runtime.save_connection('wired', '以太网', portal='auto')
+        self.assertFalse(net.auto_login_supported(wired=True, ip='10.9.200.42'))
+        with patch.object(net, 'network', return_value=dict(self.wired_base)), \
+                patch.object(auth.credentials, 'read') as cred, \
+                patch.object(auth, 'sync_playwright') as pw:
+            msg = auth.login('10.9.200.42', adapter='以太网')
+            self.assertIn('手动登录', msg)
+            cred.assert_not_called()
+            pw.assert_not_called()
+
+        # Case 2: explicit portal='wuxi' even on a non-10.9 IP
+        runtime.save_connection('wired', '以太网', portal='wuxi')
+        nanjing_ip_row = dict(self.wired_base, ip='223.3.100.5', gateway='223.3.100.1')
+        self.assertFalse(net.auto_login_supported(wired=True, ip='223.3.100.5'))
+        with patch.object(net, 'network', return_value=nanjing_ip_row), \
+                patch.object(auth.credentials, 'read') as cred, \
+                patch.object(auth, 'sync_playwright') as pw:
+            msg = auth.login('223.3.100.5', adapter='以太网')
+            self.assertIn('手动登录', msg)
+            cred.assert_not_called()
+            pw.assert_not_called()
+
+        # Case 3: monitor loop on HTTP portal surfaces offline cleanly without calling login/credentials.read
+        runtime.save_connection('wired', '以太网', portal='auto')
+        offline = dict(self.wired_base, account='离线', ping='1ms', probes=[1, 1, 1],
+                       external='疑似门户/302', campus='200', backup='curl-28')
+        offline['state'] = net.classify(offline)
+        self.assertFalse(monitor.eligible(offline, offline))
+        latest = SimpleNamespace(data=None)
+        before = list(monitor.logger.handlers)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(monitor, 'LOG', Path(folder) / 'diagnosis.jsonl'), \
+                patch.object(monitor, 'STATUS', Path(folder) / 'status.json'), \
+                patch.object(net, 'sample', side_effect=[dict(offline), dict(offline)]), \
+                patch.object(monitor.system, 'wait', side_effect=[False, False, False, True]), \
+                patch.object(auth, 'login') as login_mock, \
+                patch.object(auth.credentials, 'read') as cred:
+            try:
+                monitor.monitor(object(), latest, events_since=lambda _: [])
+            finally:
+                for handler in list(monitor.logger.handlers):
+                    if handler not in before:
+                        monitor.logger.removeHandler(handler)
+                        handler.close()
+        self.assertEqual(latest.data['state'], '校园网账号离线')
+        login_mock.assert_not_called()
+        cred.assert_not_called()
+        self.assertFalse(auth.PAUSED.exists())
 
     def test_wired_dhcp_auto_renew_opt_in_and_cooldown(self):
         recovery = monitor.LinkRecovery()
@@ -451,15 +647,23 @@ class WiredFlowTests(unittest.TestCase):
             self.assertNotIn(net.PORTAL, probed_urls)
 
     def test_monitor_eligible_and_link_recovery_skipped_in_wired_mode(self):
-        offline = dict(self.wired_base, account='离线', ping='1ms',
+        nanjing_wired = dict(self.wired_base, ip='223.3.100.5', gateway='223.3.100.1')
+        offline = dict(nanjing_wired, account='离线', ping='1ms',
                        external='疑似门户/302', campus='200', backup='curl-28')
         offline['state'] = net.classify(offline)
         self.assertEqual(offline['state'], '校园网账号离线')
         self.assertTrue(monitor.eligible(offline, offline))
         self.assertFalse(monitor.eligible(offline, dict(offline, adapter='Ethernet 2')))
-        self.assertFalse(monitor.eligible(offline, dict(offline, ip='10.9.130.131')))
+        self.assertFalse(monitor.eligible(offline, dict(offline, ip='223.3.100.6')))
         self.assertFalse(monitor.eligible(dict(offline, wifi=net.SSID), offline))
         self.assertFalse(monitor.stalled(dict(offline, ip='')))
+
+        # HTTP Wuxi portal is never eligible for auto-login
+        wuxi_offline = dict(offline, ip='10.9.200.42', gateway='10.9.200.254')
+        self.assertFalse(monitor.eligible(wuxi_offline, wuxi_offline))
+        runtime.save_connection('wired', '以太网', portal='wuxi')
+        self.assertFalse(monitor.eligible(offline, offline))
+        runtime.save_connection('wired', '以太网', portal='auto')
 
         recovery = monitor.LinkRecovery()
         recovery.pending = wireless.Wifi('WLAN', '', True, 'SEU-WLAN')
@@ -547,42 +751,44 @@ class WiredFlowTests(unittest.TestCase):
     def test_wired_auth_login_checks_ip_and_adapter(self):
         submitted = []
         original = Route.fulfill
+        nanjing_wired = dict(self.wired_base, ip='223.3.100.5', gateway='223.3.100.1')
 
         def fetch(route, **kwargs):
-            if route.request.url == net.WIRED_PORTAL:
+            if route.request.url == net.PORTAL:
                 return SimpleNamespace(status=200)
             submitted.append((route.request.url, kwargs['max_redirects']))
             return SimpleNamespace(status=302)
 
         def serve(route, **kwargs):
             return original(route, content_type='text/html', body='''
+                <script>function ee(){}</script>
                 <input type=hidden name=DDDDD><input type=text name=DDDDD>
                 <input type=password name=upass><input type=submit name=0MKKey value="登录"
-                onclick="event.preventDefault(); fetch('http://10.9.10.100:801/eportal/?c=ACSetting&a=Login'); fetch('http://10.9.10.100:803/eportal/portal/login?dup=1')">''')
+                onclick="event.preventDefault(); fetch('https://w.seu.edu.cn:804/eportal/portal/login?v=1'); fetch('https://w.seu.edu.cn:804/eportal/portal/login?dup=1')">''')
 
         with patch.object(Route, 'fetch', fetch), patch.object(Route, 'fulfill', serve), \
-                patch.object(net, 'network', return_value=dict(self.wired_base)), \
+                patch.object(net, 'network', return_value=nanjing_wired), \
                 patch.object(net, 'account', side_effect=['离线', '在线']), \
                 patch.object(auth.credentials, 'read', return_value=('test', 'test')) as cred:
-            self.assertEqual(auth.login('10.9.200.42', adapter='Ethernet 2'), '状态变化，取消登录')
-            self.assertEqual(auth.login('10.9.130.99', adapter='以太网'), '状态变化，取消登录')
+            self.assertEqual(auth.login('223.3.100.5', adapter='Ethernet 2'), '状态变化，取消登录')
+            self.assertEqual(auth.login('223.3.100.99', adapter='以太网'), '状态变化，取消登录')
             cred.assert_not_called()
-            self.assertEqual(auth.login('10.9.200.42', adapter='以太网'), '校方已确认在线')
-        self.assertEqual(submitted, [('http://10.9.10.100:801/eportal/?c=ACSetting&a=Login', 0)])
+            self.assertEqual(auth.login('223.3.100.5', adapter='以太网'), '校方已确认在线')
+        self.assertEqual(submitted, [('https://w.seu.edu.cn:804/eportal/portal/login?v=1', 0)])
 
-    def test_wired_auth_waits_for_async_a40_ee_on_f1_form(self):
+    def test_wired_https_auth_waits_for_async_ee_on_f1_form(self):
         submitted = []
         original = Route.fulfill
+        nanjing_wired = dict(self.wired_base, ip='223.3.100.5', gateway='223.3.100.1')
 
         def fetch(route, **kwargs):
             url = route.request.url
-            if url == net.WIRED_PORTAL:
+            if url == net.PORTAL:
                 return SimpleNamespace(status=200)
             submitted.append((url, kwargs['max_redirects']))
             return SimpleNamespace(status=302)
 
         def serve(route, **kwargs):
-            # Mimic real 10.9.10.100 pc.js + delayed a40.js defining window.ee after DOM is ready.
             return original(route, content_type='text/html', body='''
                 <form name="f1" method="post" action="" onsubmit="return ee(1)">
                     <input type=text name=DDDDD>
@@ -591,20 +797,19 @@ class WiredFlowTests(unittest.TestCase):
                 </form>
                 <script>
                     setTimeout(function() {
-                        window.jsVersion = '4.5.2';
                         window.ee = function() {
-                            fetch('http://10.9.10.100:803/eportal/portal/login?v=1');
+                            fetch('https://w.seu.edu.cn:804/eportal/portal/login?v=1');
                             return false;
                         };
                     }, 150);
                 </script>''')
 
         with patch.object(Route, 'fetch', fetch), patch.object(Route, 'fulfill', serve), \
-                patch.object(net, 'network', return_value=dict(self.wired_base)), \
+                patch.object(net, 'network', return_value=nanjing_wired), \
                 patch.object(net, 'account', side_effect=['离线', '在线']), \
                 patch.object(auth.credentials, 'read', return_value=('test', 'test')):
-            self.assertEqual(auth.login('10.9.200.42', adapter='以太网'), '校方已确认在线')
-        self.assertEqual(submitted, [('http://10.9.10.100:803/eportal/portal/login?v=1', 0)])
+            self.assertEqual(auth.login('223.3.100.5', adapter='以太网'), '校方已确认在线')
+        self.assertEqual(submitted, [('https://w.seu.edu.cn:804/eportal/portal/login?v=1', 0)])
 
     @windows
     def test_windows_spec_bundles_win32timezone_for_credread(self):
@@ -728,10 +933,16 @@ class WiredDashboardTests(unittest.TestCase):
         self.assertEqual(runtime.wired_adapter(), 'Ethernet 2')
         self.assertEqual(w.adapter_picker.currentText(), 'Ethernet 2')
 
-        # Wired home hint and QuickStart wording clarify automatic re-auth on scheduled disconnects
+        # Wired home hint and QuickStart wording distinguish HTTP manual-only vs HTTPS auto-login
         self.assertTrue(w.wired_auth_hint.isVisible())
+        self.assertIn('HTTP', w.wired_auth_hint.text())
+        self.assertIn('手动', w.wired_auth_hint.text())
+        self.assertIn('HTTP', g.steps[3][1].text())
+        self.assertIn('手动', g.steps[3][1].text())
+        w.portal_picker.setCurrentIndex(1)  # Nanjing HTTPS
         self.assertIn('自动认证', w.wired_auth_hint.text())
         self.assertIn('定时断网', g.steps[3][1].text())
+        w.portal_picker.setCurrentIndex(0)  # Back to auto
 
         # Settings polling interval persists and scales live stale threshold dynamically
         w.navigate(3)
@@ -788,6 +999,85 @@ class WiredDashboardTests(unittest.TestCase):
         self.assertTrue(w.portal_row.isHidden())
         self.assertTrue(w.renew_row.isHidden())
         self.assertEqual(g.mode_tabs.currentIndex(), 0)
+
+    def test_unsupported_backend_hides_wired_controls_and_falls_back_to_wifi(self):
+        (self.temp / 'connection.json').write_text(
+            json.dumps({'mode': 'wired', 'adapter': 'eth0', 'interval': 30, 'portal': 'wuxi', 'wired_renew': True}),
+            encoding='utf-8',
+        )
+        with patch.object(runtime, 'WIRED_SUPPORTED', False):
+            w = dashboard.Dashboard()
+            self.addCleanup(w.close)
+            w.setAttribute(Qt.WA_DontShowOnScreen)
+            w.show()
+            w.timer.stop()
+            w.guide.initialize()
+            self.assertEqual(w.conn_mode, 'wifi')
+            self.assertEqual(w.conn_adapter, '')
+            self.assertEqual(w.net_title.text(), net.SSID)
+            self.assertTrue(w.guide.mode_tabs.isHidden())
+            self.assertTrue(w.guide.adapter_box.isHidden())
+            w.navigate(3)
+            self.assertTrue(w.mode_row.isHidden())
+            self.assertFalse(w.mode_picker.isVisible())
+            self.assertTrue(w.adapter_row.isHidden())
+            self.assertTrue(w.portal_row.isHidden())
+            self.assertTrue(w.renew_row.isHidden())
+            with patch.object(w, 'request_wired') as req:
+                w.set_connection_mode('wired', 'eth0')
+                req.assert_not_called()
+            self.assertEqual(w.conn_mode, 'wifi')
+
+    def test_delayed_wired_probe_does_not_overwrite_wifi_switch(self):
+        w = self.w
+        g = w.guide
+        g.initialize()
+        self.assertEqual(w.conn_mode, 'wifi')
+
+        # Switch to wired -> starts async WiredTask with req_id = 1
+        g.mode_tabs.setCurrentIndex(1)
+        self.assertEqual(w.conn_mode, 'wired')
+        self.assertTrue(w.wired_busy)
+        first_req = w.wired_task.req_id
+        self.assertEqual(first_req, w._conn_req_id)
+
+        # User switches back to wifi before async wired probe completes
+        g.mode_tabs.setCurrentIndex(0)
+        self.assertEqual(w.conn_mode, 'wifi')
+        self.assertEqual(runtime.connection_mode(), 'wifi')
+        self.assertGreater(w._conn_req_id, first_req)
+
+        # Deliver the delayed probe callback from the superseded wired request
+        wired_info = dict(mode='wired', wifi=WIRED, adapter='以太网', ip='223.3.100.5',
+                          gateway='223.3.100.1', model='Realtek PCIe GbE Family Controller', link_speed='1000 Mbps')
+        w.wired_task.result = (wired_info, ['以太网', 'Ethernet 2'], '')
+        with patch.object(runtime, 'save_connection', wraps=runtime.save_connection) as save_spy:
+            w.wired_finished()
+            save_spy.assert_not_called()
+
+        self.assertEqual(w.conn_mode, 'wifi')
+        self.assertEqual(runtime.connection_mode(), 'wifi')
+        self.assertEqual(w.conn_adapter, '')
+        self.assertEqual(runtime.wired_adapter(), '')
+        self.assertIsNone(w.wired)
+        self.assertFalse(w.wired_busy)
+        self.assertEqual(w.net_title.text(), net.SSID)
+        self.assertEqual(w.mode_picker.currentIndex(), 0)
+        self.assertEqual(g.mode_tabs.currentIndex(), 0)
+
+        # Also verify wired -> wifi -> wired while a probe is in flight discards stale probe and starts a fresh one
+        g.mode_tabs.setCurrentIndex(1)
+        req_a = w.wired_task.req_id
+        g.mode_tabs.setCurrentIndex(0)
+        g.mode_tabs.setCurrentIndex(1)
+        req_b = w._conn_req_id
+        self.assertGreater(req_b, req_a)
+        w.wired_task.result = (wired_info, ['以太网'], '')
+        with patch.object(runtime, 'save_connection', wraps=runtime.save_connection) as save_spy:
+            w.wired_finished()
+            save_spy.assert_not_called()
+        self.assertTrue(w.wired_busy)
+        self.assertEqual(w.wired_task.req_id, req_b)
 
 
 @windows

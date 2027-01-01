@@ -15,14 +15,15 @@ from common import SSID, UNKNOWN_WIFI, WIRED
 import runtime
 
 SYSTEM = Path(win32api.GetSystemDirectory())
+WIRED_SUPPORTED = True
 NAME = 'Name|名称|名稱'
 PROFILE = 'Profile|配置文件|設定檔'
 PROXY_NET = ipaddress.IPv4Network('198.18.0.0/15')
 VIRTUAL_ADAPTER = re.compile(
     r'(?i)(?:loopback|环回|回环|迴圈|bluetooth|蓝牙|藍牙|vethernet|vmware|vmnet|'
     r'virtualbox|vbox|hyper-v|wsl|docker|tailscale|zerotier|wireguard|wintun|'
-    r'openvpn|clash|mihomo|sing-box|radmin|hamachi|npcap|teredo|isatap|'
-    r'\btun\d*\b|\btap\d*\b|\butun\d*\b|wi-fi direct|本地连接\*|local area connection\*)'
+    r'openvpn|clash|mihomo|sing-box|radmin|hamachi|npcap|teredo|isatap|vpn|'
+    r'\btun\d*\b|tun\d*$|\btap\d*\b|\butun\d*\b|wi-fi direct|本地连接\*|local area connection\*)'
 )
 IPV4_HEADER = re.compile(r'(?mi)^[ \t]*(?:Configuration for interface|接口|介面)[ \t]*["“]([^"”\r\n]+)["”]')
 IPV4_IFACE = re.compile(r'^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\S+)[ \t]+(.+?)[ \t]*$')
@@ -179,17 +180,16 @@ def wlan_names():
 
 def wired_candidates(connected_only=True):
     addr_reply = run('netsh', 'interface', 'ipv4', 'show', 'addresses')
-    if addr_reply.returncode or not addr_reply.stdout.strip():
-        return []
-    addrs = parse_ipv4_addresses(decode(addr_reply.stdout))
     if_reply = run('netsh', 'interface', 'ipv4', 'show', 'interfaces')
-    states = parse_ipv4_interfaces(decode(if_reply.stdout)) if not if_reply.returncode else {}
+    addrs = parse_ipv4_addresses(decode(addr_reply.stdout)) if not addr_reply.returncode and addr_reply.stdout.strip() else {}
+    states = parse_ipv4_interfaces(decode(if_reply.stdout)) if not if_reply.returncode and if_reply.stdout.strip() else {}
+    if not addrs and not states:
+        return []
     wifi = wlan_names()
     names = list(addrs)
-    if not connected_only:
-        for name in states:
-            if name not in addrs:
-                names.append(name)
+    for name in states:
+        if name not in addrs:
+            names.append(name)
     candidates = []
     for order, name in enumerate(names):
         if name in wifi:
@@ -200,7 +200,7 @@ def wired_candidates(connected_only=True):
         state = states.get(name)
         connected = state['connected'] if state is not None else bool(info['ip'] and info['gateway'])
         has_route = valid_wired_ip(info['ip']) and valid_wired_ip(info['gateway'])
-        if connected_only and not (connected and has_route):
+        if connected_only and not connected:
             continue
         metric = state['metric'] if state is not None else info['metric']
         candidates.append({
@@ -213,7 +213,14 @@ def wired_candidates(connected_only=True):
             'has_route': has_route,
             '_order': order,
         })
-    candidates.sort(key=lambda item: (not item['has_route'], not item['connected'], item['metric'], item['_order']))
+    candidates.sort(key=lambda item: (
+        not item['has_route'],
+        not item['connected'],
+        not valid_wired_ip(item['ip']),
+        not bool(item['ip']),
+        item['metric'],
+        item['_order'],
+    ))
     return candidates
 
 
@@ -231,7 +238,8 @@ def wired_network(details=False, adapter=None):
     if not match:
         return {'mode': 'wired', 'wifi': '未连接有线网络'}
     data = dict(mode='wired', wifi=WIRED, adapter=match['adapter'], bssid='', band='',
-                signal='', channel='', ip=match['ip'], gateway=match['gateway'])
+                signal='', channel='', ip=match['ip'], gateway=match['gateway'],
+                has_route=match['has_route'])
     if details:
         desc, rx, tx = link_details(match['adapter'])
         data.update(model=desc or match['adapter'], radio='', rx=rx, tx=tx,
