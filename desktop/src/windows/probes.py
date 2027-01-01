@@ -1,5 +1,6 @@
-"""Read-only probes for SEU-WLAN on Windows."""
+"""Read-only probes for SEU-WLAN and wired Ethernet on Windows."""
 import ctypes
+import ipaddress
 import re
 import statistics
 import struct
@@ -10,17 +11,27 @@ from pathlib import Path
 
 import win32api
 import win32evtlog as evt
-from common import SSID, UNKNOWN_WIFI
+from common import SSID, UNKNOWN_WIFI, WIRED
+import runtime
 
 SYSTEM = Path(win32api.GetSystemDirectory())
 NAME = 'Name|名称|名稱'
 PROFILE = 'Profile|配置文件|設定檔'
+PROXY_NET = ipaddress.IPv4Network('198.18.0.0/15')
+VIRTUAL_ADAPTER = re.compile(
+    r'(?i)(?:loopback|环回|回环|迴圈|bluetooth|蓝牙|藍牙|vethernet|vmware|vmnet|'
+    r'virtualbox|vbox|hyper-v|wsl|docker|tailscale|zerotier|wireguard|wintun|'
+    r'openvpn|clash|mihomo|sing-box|radmin|hamachi|npcap|teredo|isatap|'
+    r'\btun\d*\b|\btap\d*\b|\butun\d*\b|wi-fi direct|本地连接\*|local area connection\*)'
+)
+IPV4_HEADER = re.compile(r'(?mi)^[ \t]*(?:Configuration for interface|接口|介面)[ \t]*["“]([^"”\r\n]+)["”]')
+IPV4_IFACE = re.compile(r'^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\S+)[ \t]+(.+?)[ \t]*$')
 
 
-def run(name, *args):
+def run(name, *args, timeout=6):
     try:
         return subprocess.run([SYSTEM / (name + '.exe'), *args], capture_output=True,
-                              timeout=6, creationflags=subprocess.CREATE_NO_WINDOW)
+                              timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess([], 28, b'')
 
@@ -47,6 +58,42 @@ def octets(adapter):
         return struct.unpack_from('=Q64xQ', entry, 1208)
 
 
+def format_link_speed(bps):
+    if not bps or bps <= 0 or bps >= 2**63:
+        return ''
+    mbps = bps / 1_000_000
+    return f'{int(mbps)} Mbps' if mbps.is_integer() else f'{mbps:g} Mbps'
+
+
+def link_details(adapter):
+    # netioapi.h MIB_IF_ROW2 (x64): Description[257] at 542, TransmitLinkSpeed at 1192, ReceiveLinkSpeed at 1200.
+    if not adapter:
+        return '', '', ''
+    try:
+        api = ctypes.windll.iphlpapi
+        entry = ctypes.create_string_buffer(1352)
+        if api.ConvertInterfaceAliasToLuid(adapter, entry) or api.GetIfEntry2(entry):
+            return '', '', ''
+        raw = entry.raw
+        desc = raw[542:1056].decode('utf-16-le', 'ignore').split('\x00', 1)[0].strip()
+        tx_bps, rx_bps = struct.unpack_from('<QQ', raw, 1192)
+        return desc, format_link_speed(rx_bps), format_link_speed(tx_bps)
+    except (OSError, ValueError, struct.error):
+        return '', '', ''
+
+
+def renew_wired(adapter):
+    name = str(adapter or '').strip()
+    if not name:
+        raise RuntimeError('未指定有线网卡')
+    result = run('ipconfig', '/renew', name, timeout=15)
+    if result.returncode == 28:
+        raise RuntimeError('DHCP 续租超时')
+    if result.returncode:
+        raise RuntimeError('DHCP 续租失败')
+    return True
+
+
 def adapters(raw):
     for part in re.split(r'(?mi)(?=^[ \t]*(?:' + NAME + r')[ \t]*[:：])', raw):
         name = field(part, NAME)
@@ -58,7 +105,143 @@ def missing_ssid(ssid, part):
     return not ssid and field(part, 'State|状态|狀態').lower() in ('connected', '已连接', '已連線')
 
 
-def network(details=False):
+def _parse_ipv4(value):
+    try:
+        return ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return None
+
+
+def valid_wired_ip(value):
+    addr = _parse_ipv4(value)
+    if addr is None:
+        return False
+    return not (addr.is_loopback or addr.is_unspecified or addr.is_link_local
+                or addr.is_multicast or addr in PROXY_NET)
+
+
+def is_virtual_adapter(name, ip='', gateway=''):
+    if not name or VIRTUAL_ADAPTER.search(name):
+        return True
+    for raw in (ip, gateway):
+        addr = _parse_ipv4(raw)
+        if addr is not None and (addr.is_loopback or addr in PROXY_NET):
+            return True
+    return False
+
+
+def parse_ipv4_addresses(raw):
+    matches = list(IPV4_HEADER.finditer(raw))
+    result = {}
+    for index, match in enumerate(matches):
+        name = match[1].strip()
+        if not name:
+            continue
+        start = match.end()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
+        part = raw[start:end]
+        metric_text = field(part, r'InterfaceMetric|接口跃点数|介面計量')
+        result[name] = {
+            'adapter': name,
+            'ip': field(part, r'IP Address|IP *地址|IP *位址'),
+            'gateway': field(part, 'Default Gateway|默认网关|預設閘道'),
+            'dhcp': field(part, 'DHCP enabled|已启用 DHCP|DHCP 已启用|DHCP 已啟用|已啟用 DHCP'),
+            'metric': int(metric_text) if metric_text.isdigit() else 9999,
+        }
+    return result
+
+
+def parse_ipv4_interfaces(raw):
+    result = {}
+    for line in raw.splitlines():
+        match = IPV4_IFACE.match(line)
+        if not match:
+            continue
+        idx, metric, mtu, state, name = match.groups()
+        name = name.strip()
+        if not name:
+            continue
+        result[name] = {
+            'idx': int(idx),
+            'metric': int(metric),
+            'mtu': int(mtu),
+            'connected': state.lower() in ('connected', '已连接', '已連線'),
+        }
+    return result
+
+
+def wlan_names():
+    result = run('netsh', 'wlan', 'show', 'interfaces')
+    if result.returncode:
+        return set()
+    return {name for name, _, _ in adapters(decode(result.stdout))}
+
+
+def wired_candidates(connected_only=True):
+    addr_reply = run('netsh', 'interface', 'ipv4', 'show', 'addresses')
+    if addr_reply.returncode or not addr_reply.stdout.strip():
+        return []
+    addrs = parse_ipv4_addresses(decode(addr_reply.stdout))
+    if_reply = run('netsh', 'interface', 'ipv4', 'show', 'interfaces')
+    states = parse_ipv4_interfaces(decode(if_reply.stdout)) if not if_reply.returncode else {}
+    wifi = wlan_names()
+    names = list(addrs)
+    if not connected_only:
+        for name in states:
+            if name not in addrs:
+                names.append(name)
+    candidates = []
+    for order, name in enumerate(names):
+        if name in wifi:
+            continue
+        info = addrs.get(name) or {'adapter': name, 'ip': '', 'gateway': '', 'dhcp': '', 'metric': 9999}
+        if is_virtual_adapter(name, info['ip'], info['gateway']):
+            continue
+        state = states.get(name)
+        connected = state['connected'] if state is not None else bool(info['ip'] and info['gateway'])
+        has_route = valid_wired_ip(info['ip']) and valid_wired_ip(info['gateway'])
+        if connected_only and not (connected and has_route):
+            continue
+        metric = state['metric'] if state is not None else info['metric']
+        candidates.append({
+            'adapter': name,
+            'ip': info['ip'],
+            'gateway': info['gateway'],
+            'dhcp': info['dhcp'],
+            'metric': metric,
+            'connected': connected,
+            'has_route': has_route,
+            '_order': order,
+        })
+    candidates.sort(key=lambda item: (not item['has_route'], not item['connected'], item['metric'], item['_order']))
+    return candidates
+
+
+def wired_adapters():
+    return [item['adapter'] for item in wired_candidates(connected_only=False)]
+
+
+def wired_network(details=False, adapter=None):
+    preferred = runtime.wired_adapter() if adapter is None else adapter
+    candidates = wired_candidates(connected_only=True)
+    if preferred:
+        match = next((item for item in candidates if item['adapter'] == preferred), None)
+    else:
+        match = candidates[0] if candidates else None
+    if not match:
+        return {'mode': 'wired', 'wifi': '未连接有线网络'}
+    data = dict(mode='wired', wifi=WIRED, adapter=match['adapter'], bssid='', band='',
+                signal='', channel='', ip=match['ip'], gateway=match['gateway'])
+    if details:
+        desc, rx, tx = link_details(match['adapter'])
+        data.update(model=desc or match['adapter'], radio='', rx=rx, tx=tx,
+                    link_speed=rx or tx, dhcp=match['dhcp'], profile='')
+    return data
+
+
+def network(details=False, mode=None, adapter=None):
+    if (mode or runtime.connection_mode()) == 'wired':
+        return wired_network(details=details, adapter=adapter)
     result = run('netsh', 'wlan', 'show', 'interfaces')
     interfaces = list(adapters(decode(result.stdout)))
     if result.returncode or not interfaces:
@@ -91,9 +274,10 @@ def network(details=False):
 def settings(data):
     result = []
     name = data['adapter']
-    profile = run('netsh','wlan','show','profile','name='+(data.get('profile') or SSID),'interface='+name)
-    random_mac = field(decode(profile.stdout),'MAC 随机化|MAC Randomization|MAC 隨機化')
-    result.append(('随机硬件地址',random_mac or '未确认'))
+    if data.get('mode') != 'wired' and data.get('wifi') != WIRED:
+        profile = run('netsh','wlan','show','profile','name='+(data.get('profile') or SSID),'interface='+name)
+        random_mac = field(decode(profile.stdout),'MAC 随机化|MAC Randomization|MAC 隨機化')
+        result.append(('随机硬件地址',random_mac or '未确认'))
     dns = run('netsh','interface','ipv4','show','dnsservers','name='+name)
     servers = re.findall(r'\b(?:\d{1,3}\.){3}\d{1,3}\b',decode(dns.stdout))
     result.append(('DNS 服务器','、'.join(servers) or '未确认'))

@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QToolTip
 from backend import system, tray, wireless
 from common import auth, campus, diagnose, health, monitor
 from ui.quickstart import QuickStart
+import runtime
 from runtime import VERSION, WINDOWS
 from ui.widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE, NUMBER_FONT, TEXT_FONTS,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
@@ -60,7 +61,11 @@ class Reader(QThread):
 
     def run(self):
         now = time.time()
-        if now-self.checked >= 60:
+        if runtime.connection_mode() == 'wired':
+            self.wifi = []
+            self.warning = ''
+            self.checked = now
+        elif now-self.checked >= 60:
             try:
                 self.wifi = diagnose.wlan_events(now-30*health.DAY)
                 self.warning = ''
@@ -88,6 +93,16 @@ class WirelessTask(QThread):
             self.result = data, data.error
         except (RuntimeError, OSError) as error:
             self.result = None, str(error)
+
+
+class WiredTask(QThread):
+    def run(self):
+        try:
+            adapters = diagnose.wired_adapters()
+            data = diagnose.network(details=True, mode='wired', adapter=self.adapter)
+            self.result = data, adapters, ''
+        except (RuntimeError, OSError) as error:
+            self.result = None, [], str(error)
 
 
 class Check(QThread):
@@ -246,6 +261,18 @@ class Dashboard(QWidget):
         self.rows, self.samples, self.events, self.drops = [], [], [], []
         self.connected = self.wifi = None
         self.wifi_unknown = False
+        config = runtime.connection_config()
+        self.conn_mode = config['mode']
+        self.conn_adapter = config['adapter']
+        self.conn_interval = config['interval']
+        self.conn_portal = config['portal']
+        self.conn_renew = config['wired_renew']
+        self.wired = None
+        self.wired_adapters = []
+        self.wired_checked = False
+        self.wired_check = 0
+        self.wired_busy = False
+        self._auto_select_wired = False
         self.warning = ''
         self.metric_index = 0
         self.running = None
@@ -253,6 +280,8 @@ class Dashboard(QWidget):
         self.reader.ready.connect(self.update_data)
         self.wlan = WirelessTask()
         self.wlan.finished.connect(self.wlan_finished)
+        self.wired_task = WiredTask()
+        self.wired_task.finished.connect(self.wired_finished)
         self.wlan_busy = False
         self.pending_wifi = ''
         self.wlan_check = 0
@@ -284,6 +313,7 @@ class Dashboard(QWidget):
         self.build_history(sections[2])
         self.stats.currentChanged.connect(self.update_stats)
         self.build_settings()
+        self.apply_connection_mode()
         self.navigate(0)
         footer = box(horizontal=True, gap=6)
         footer.setContentsMargins(18,3,16,10)
@@ -349,7 +379,8 @@ class Dashboard(QWidget):
         header = box(horizontal=True, gap=10)
         header.addWidget(wifi)
         title = box(gap=0)
-        title.addWidget(number('SEU-WLAN',17))
+        self.net_title = number('SEU-WLAN',17)
+        title.addWidget(self.net_title)
         title.addWidget(self.connection)
         header.addLayout(title,1)
         header.addWidget(self.connect_btn)
@@ -361,13 +392,18 @@ class Dashboard(QWidget):
         net.addLayout(header)
         rule(net)
         self.account = label('',12,GREEN,True)
-        self.portal = button('手动认证 ↗',lambda: webbrowser.open(diagnose.PORTAL),'link')
+        self.portal = button('手动认证 ↗',lambda: webbrowser.open(self.current_portal()),'link')
         row(net,symbol('认证'),label('校园网认证'),self.account,None,self.portal,gap=7)
+        self.auto_wifi_icon = symbol('重连')
+        self.auto_wifi_label = label('自动重连')
         self.auto_wifi = Switch('自动重连',self.set_reconnect)
         self.auto_wifi.setEnabled(False)
+        self.wired_auth_hint = label('定时断网由自动认证重登',12,MUTED)
+        self.wired_auth_hint.setToolTip('有线以太网无需 Wi-Fi 重连，定时断网或账号掉线将由「自动认证」自动重新登录。')
+        self.wired_auth_hint.hide()
         self.auto_auth = Switch('自动认证',self.set_auth)
         self.pause = label('',12,MUTED)
-        row(net,symbol('重连'),label('自动重连'),self.auto_wifi,None,label('自动认证'),self.pause,self.auto_auth,gap=7)
+        row(net,self.auto_wifi_icon,self.auto_wifi_label,self.auto_wifi,self.wired_auth_hint,None,label('自动认证'),self.pause,self.auto_auth,gap=7)
         self.notice = label('',12,'#b36116',wrap=True)
         self.notice.hide()
         net.addWidget(self.notice)
@@ -401,13 +437,15 @@ class Dashboard(QWidget):
         self.trend.hide()
         graph.addWidget(self.trend)
         rule(graph)
+        self.signal_icon = symbol('信号')
+        self.signal_label = label('信号',12,MUTED)
         self.signal = label('',12,INK,True)
         self.channel = button('',lambda:self.tool('连接详情'),'link')
         self.strength = QProgressBar()
         self.strength.setTextVisible(False)
         self.strength.setFixedHeight(5)
         self.strength.setStyleSheet('QProgressBar{background:#edf1f5;border:none;border-radius:2px;} QProgressBar::chunk{background:#22b08a;border-radius:2px;}')
-        row(graph,symbol('信号'),label('信号',12,MUTED),self.signal,self.strength,self.channel,gap=8)
+        row(graph,self.signal_icon,self.signal_label,self.signal,self.strength,self.channel,gap=8)
         speeds = box(horizontal=True)
         graph.addLayout(speeds)
         for i,name in enumerate(('下载','上传'),3):
@@ -475,7 +513,7 @@ class Dashboard(QWidget):
         if self.pages.currentIndex() or self.isMinimized():
             self.counter = None
             return
-        name = self.wifi[0] if self.wifi and self.wifi[1]==diagnose.SSID else ''
+        name = self.active_adapter() if self.is_connected() else ''
         now = time.time()
         counters = diagnose.octets(name) if name else None
         rates = [None,None]
@@ -986,7 +1024,7 @@ class Dashboard(QWidget):
                 for minutes,caption in [(15,'15 分钟'),(30,'30 分钟'),(60,'1 小时')]:
                     pause.addAction(caption,lambda checked=False,m=minutes:self.pause_auth(m))
                 menu.addMenu(pause)
-        menu.addAction('注销校园网  ↗',self.logout).setEnabled(bool(self.wifi and self.wifi[1]==diagnose.SSID))
+        menu.addAction('注销校园网  ↗',self.logout).setEnabled(self.is_connected())
         menu.open_at_button()
 
     def pause_auth(self,minutes):
@@ -999,10 +1037,15 @@ class Dashboard(QWidget):
             self.refresh()
         return True
 
+    def current_portal(self):
+        wired = self.conn_mode == 'wired'
+        ip = self.wired.get('ip', '') if wired and self.wired else ''
+        return diagnose.portal(wired, ip=ip)
+
     def logout(self):
         if QMessageBox.question(self,'注销校园网','自动认证至少暂停 30 分钟，前往学校页面确认注销？',
                                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes and self.pause_auth(30):
-            webbrowser.open(diagnose.PORTAL)
+            webbrowser.open(self.current_portal())
 
     def report_menu(self):
         e = self.filtered[self.list.currentRow()]
@@ -1083,6 +1126,48 @@ class Dashboard(QWidget):
         login.addWidget(button('保存并启用自动认证',self.save,'primary'))
         self.remove = button('停用并删除凭据',self.forget,'link')
         row(login,label(system.KEYSTORE,12,MUTED),None,self.remove)
+        body.addWidget(panel)
+        panel, conn = card()
+        conn.addWidget(label('连接方式',14,INK,True))
+        self.mode_picker = Picker(['无线（SEU-WLAN）','有线（以太网）'])
+        self.mode_picker.setAccessibleName('连接方式')
+        self.mode_picker.currentIndexChanged.connect(self.on_mode_picked)
+        row(conn,label('接入网络'),None,self.mode_picker)
+        self.adapter_row = QWidget()
+        adapter_line = box(self.adapter_row, horizontal=True, gap=8)
+        self.adapter_picker = Picker(['自动选择'])
+        self.adapter_picker.setAccessibleName('有线网卡')
+        self.adapter_picker.currentIndexChanged.connect(self.on_adapter_picked)
+        adapter_line.addWidget(label('有线网卡'))
+        adapter_line.addStretch()
+        adapter_line.addWidget(self.adapter_picker)
+        self.adapter_row.hide()
+        conn.addWidget(self.adapter_row)
+        self.portal_row = QWidget()
+        portal_line = box(self.portal_row, horizontal=True, gap=8)
+        self.portal_picker = Picker(['自动识别', '南京本部 (w.seu.edu.cn)', '无锡校区 (10.9.10.100)'])
+        self.portal_picker.setAccessibleName('认证入口')
+        self.portal_picker.currentIndexChanged.connect(self.on_portal_picked)
+        portal_line.addWidget(label('认证入口'))
+        portal_line.addStretch()
+        portal_line.addWidget(self.portal_picker)
+        self.portal_row.hide()
+        conn.addWidget(self.portal_row)
+        self.renew_row = QWidget()
+        renew_line = box(self.renew_row, horizontal=True, gap=8)
+        renew_text = box(gap=1)
+        renew_text.addWidget(label('断流自动续租'))
+        renew_text.addWidget(label('丢 IP 或网关持续失联时执行 DHCP 续租，5 分钟冷却', 11, MUTED, wrap=True))
+        self.renew_switch = Switch('断流自动续租', self.on_renew_toggled)
+        renew_line.addLayout(renew_text, 1)
+        renew_line.addWidget(self.renew_switch)
+        self.renew_row.hide()
+        conn.addWidget(self.renew_row)
+        rule(conn)
+        self.interval_picker = Picker([f'{sec} 秒' for sec in runtime.INTERVALS])
+        self.interval_picker.setAccessibleName('监测间隔')
+        self.interval_picker.currentIndexChanged.connect(self.on_interval_picked)
+        row(conn,label('监测间隔'),None,self.interval_picker)
         body.addWidget(panel)
         panel, options = card()
         options.addWidget(label('通用',14,INK,True))
@@ -1166,6 +1251,182 @@ class Dashboard(QWidget):
         except OSError:
             QMessageBox.warning(self,'自动认证','无法更新自动认证设置。')
         self.refresh()
+
+    def is_connected(self):
+        if self.conn_mode == 'wired':
+            return bool(self.wired and self.wired.get('wifi') == diagnose.WIRED)
+        return bool(self.wifi and self.wifi[1] == diagnose.SSID)
+
+    def active_adapter(self):
+        if self.conn_mode == 'wired':
+            return self.wired.get('adapter', '') if self.wired and self.wired.get('wifi') == diagnose.WIRED else ''
+        return self.wifi[0] if self.wifi and self.wifi[1] == diagnose.SSID else ''
+
+    def adapter_from_picker(self, picker, index):
+        if index <= 0:
+            return ''
+        return picker.itemText(index)
+
+    def populate_adapter_picker(self, picker):
+        items = ['自动选择'] + list(self.wired_adapters)
+        if self.conn_adapter and self.conn_adapter not in items:
+            items.append(self.conn_adapter)
+        picker.blockSignals(True)
+        current_items = [picker.itemText(i) for i in range(picker.count())]
+        if current_items != items:
+            picker.clear()
+            picker.addItems(items)
+        target = items.index(self.conn_adapter) if self.conn_adapter and self.conn_adapter in items else 0
+        picker.setCurrentIndex(target)
+        picker.blockSignals(False)
+
+    def on_mode_picked(self, index):
+        mode = 'wired' if index == 1 else 'wifi'
+        if mode != self.conn_mode:
+            self.set_connection_mode(mode)
+
+    def on_adapter_picked(self, index):
+        if self.conn_mode != 'wired' or index < 0:
+            return
+        adapter = self.adapter_from_picker(self.adapter_picker, index)
+        if adapter != self.conn_adapter:
+            self.set_connection_mode('wired', adapter)
+
+    def on_interval_picked(self, index):
+        if not 0 <= index < len(runtime.INTERVALS):
+            return
+        interval = runtime.INTERVALS[index]
+        if interval == self.conn_interval:
+            return
+        try:
+            saved = runtime.save_connection(self.conn_mode, self.conn_adapter, interval=interval)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, '监测间隔', '无法保存监测间隔设置。')
+            self.apply_connection_mode()
+            return
+        self.conn_interval = saved['interval']
+        self.reader.key = None
+        self.show_status()
+        self.plot()
+
+    def on_portal_picked(self, index):
+        if not 0 <= index < len(runtime.PORTALS):
+            return
+        portal = runtime.PORTALS[index]
+        if portal == self.conn_portal:
+            return
+        try:
+            saved = runtime.save_connection(self.conn_mode, self.conn_adapter, portal=portal)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, '认证入口', '无法保存认证入口设置。')
+            self.apply_connection_mode()
+            return
+        self.conn_portal = saved['portal']
+        self.show_status()
+
+    def on_renew_toggled(self, checked):
+        enabled = bool(checked)
+        if enabled == self.conn_renew:
+            return
+        try:
+            saved = runtime.save_connection(self.conn_mode, self.conn_adapter, wired_renew=enabled)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, '断流自动续租', '无法保存续租设置。')
+            self.apply_connection_mode()
+            return
+        self.conn_renew = saved['wired_renew']
+
+    def apply_connection_mode(self):
+        wired = self.conn_mode == 'wired'
+        self.net_title.setText('有线校园网' if wired else diagnose.SSID)
+        self.connect_btn.setVisible(not wired)
+        for widget in (self.auto_wifi_icon, self.auto_wifi_label, self.auto_wifi):
+            widget.setVisible(not wired)
+        self.wired_auth_hint.setVisible(wired)
+        self.signal_label.setText('有线' if wired else '信号')
+        self.strength.setVisible(not wired)
+        self.signal.setSizePolicy(QSizePolicy.Expanding if wired else QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.mode_picker.blockSignals(True)
+        self.mode_picker.setCurrentIndex(1 if wired else 0)
+        self.mode_picker.blockSignals(False)
+        self.interval_picker.blockSignals(True)
+        self.interval_picker.setCurrentIndex(runtime.INTERVALS.index(self.conn_interval)
+                                             if self.conn_interval in runtime.INTERVALS else 0)
+        self.interval_picker.blockSignals(False)
+        self.portal_picker.blockSignals(True)
+        self.portal_picker.setCurrentIndex(runtime.PORTALS.index(self.conn_portal)
+                                           if self.conn_portal in runtime.PORTALS else 0)
+        self.portal_picker.blockSignals(False)
+        self.renew_switch.blockSignals(True)
+        self.renew_switch.setChecked(self.conn_renew)
+        self.renew_switch.blockSignals(False)
+        self.adapter_row.setVisible(wired)
+        self.portal_row.setVisible(wired)
+        self.renew_row.setVisible(wired)
+        self.populate_adapter_picker(self.adapter_picker)
+        self.guide.sync_connection_controls()
+
+    def set_connection_mode(self, mode, adapter=None):
+        new_adapter = self.conn_adapter if adapter is None else str(adapter or '').strip()
+        try:
+            saved = runtime.save_connection(mode, new_adapter)
+        except (OSError, ValueError):
+            QMessageBox.warning(self, '连接方式', '无法保存连接方式设置。')
+            self.apply_connection_mode()
+            return
+        self.conn_mode = saved['mode']
+        self.conn_adapter = saved['adapter']
+        self.changed_at = time.time()
+        self.counter = None
+        self.reader.checked = 0
+        self.apply_connection_mode()
+        if self.conn_mode == 'wired':
+            self.wired = None
+            self.wired_checked = False
+            self.wired_check = 0
+            self.notice.hide()
+            self.request_wired(auto_select=adapter is None and not self.conn_adapter)
+        else:
+            self.wlan_check = 0
+            self.request_wifi()
+        self.show_status()
+
+    def request_wired(self, *, auto_select=False):
+        if auto_select:
+            self._auto_select_wired = True
+        if self.wired_busy:
+            return
+        self.wired_busy = True
+        self.wired_task.adapter = self.conn_adapter
+        self.wired_check = time.time()
+        self.wired_task.start()
+
+    def wired_finished(self):
+        self.wired_result(*self.wired_task.result)
+
+    def wired_result(self, data, adapters, error):
+        self.wired_busy = False
+        self.wired_checked = True
+        self.wired_adapters = list(adapters or [])
+        old_adapter = self.wired.get('adapter') if self.wired else None
+        self.wired = data if data and data.get('wifi') == diagnose.WIRED else None
+        new_adapter = self.wired.get('adapter') if self.wired else None
+        if new_adapter != old_adapter:
+            self.changed_at = self.wired_check
+        if self._auto_select_wired:
+            self._auto_select_wired = False
+            if not self.conn_adapter and new_adapter:
+                try:
+                    saved = runtime.save_connection('wired', new_adapter)
+                    self.conn_adapter = saved['adapter']
+                except OSError:
+                    pass
+        self.populate_adapter_picker(self.adapter_picker)
+        self.guide.sync_connection_controls()
+        if self.conn_mode == 'wired':
+            self.notice.setText(error)
+            self.notice.setVisible(bool(error))
+        self.show_status()
 
     def request_wifi(self, action=''):
         if action:
@@ -1268,7 +1529,10 @@ class Dashboard(QWidget):
         self.mode.setText(note or ('已开启' if enabled else '已保存' if saved else '未配置'))
         if not self.reader.isRunning():
             self.reader.start()
-        if time.time()-self.wlan_check>=10:
+        if self.conn_mode == 'wired':
+            if time.time() - self.wired_check >= 10:
+                self.request_wired()
+        elif time.time() - self.wlan_check >= 10:
             self.request_wifi()
         self.show_status()
 
@@ -1287,20 +1551,37 @@ class Dashboard(QWidget):
     def show_status(self):
         latest = self.samples[-1] if self.samples else None
         now = time.time()
-        if self.wifi_unknown or (latest and self.wifi and latest.get('adapter') and latest['adapter'] != self.wifi[0]):
-            latest = None
-        live = self.running and latest and latest['ts'] >= self.changed_at and 0 <= now-latest['ts'] <= 45
-        connected = self.wifi[1]==diagnose.SSID if self.wifi else live and latest.get('wifi')==diagnose.SSID
-        active = live and connected and latest.get('wifi')==diagnose.SSID
-        status = '未连接' if self.wifi else '正在检测'
-        if self.wifi_unknown:
-            status = diagnose.UNKNOWN_WIFI
-        elif connected:
-            status = '已连接'
-            if active:
-                status = '外网可用' if health.reachable(latest) else health.problem(latest)
-            if self.connected and self.connected >= self.changed_at:
-                status += '   ·   ' + duration(now-self.connected)
+        stale = runtime.stale_after()
+        wired = self.conn_mode == 'wired'
+        if wired:
+            expected_adapter = self.wired.get('adapter') if self.wired else self.conn_adapter
+            if latest and (not diagnose.is_wired(latest)
+                           or (expected_adapter and latest.get('adapter') and latest['adapter'] != expected_adapter)):
+                latest = None
+            live = self.running and latest and latest['ts'] >= self.changed_at and 0 <= now-latest['ts'] <= stale
+            connected = bool(self.wired and self.wired.get('wifi') == diagnose.WIRED) or bool(
+                live and latest.get('wifi') == diagnose.WIRED)
+            active = bool(live and connected and latest.get('wifi') == diagnose.WIRED)
+            status = '未连接有线网络' if self.wired_checked else '正在检测'
+            if connected:
+                status = '已连接'
+                if active:
+                    status = '外网可用' if health.reachable(latest) else health.problem(latest)
+        else:
+            if self.wifi_unknown or (latest and self.wifi and latest.get('adapter') and latest['adapter'] != self.wifi[0]):
+                latest = None
+            live = self.running and latest and latest['ts'] >= self.changed_at and 0 <= now-latest['ts'] <= stale
+            connected = self.wifi[1]==diagnose.SSID if self.wifi else live and latest.get('wifi')==diagnose.SSID
+            active = live and connected and latest.get('wifi')==diagnose.SSID
+            status = '未连接' if self.wifi else '正在检测'
+            if self.wifi_unknown:
+                status = diagnose.UNKNOWN_WIFI
+            elif connected:
+                status = '已连接'
+                if active:
+                    status = '外网可用' if health.reachable(latest) else health.problem(latest)
+                if self.connected and self.connected >= self.changed_at:
+                    status += '   ·   ' + duration(now-self.connected)
         self.connection.setText(status)
         self.connection.setToolTip('备用站可达' if active and latest.get('backup')=='200' else '')
         account = latest.get('account','—').split('/')[0] if active else '—'
@@ -1323,13 +1604,23 @@ class Dashboard(QWidget):
         for i,value in enumerate(self.numbers):
             n = latest['metrics'][i] if active else None
             value.setText('—' if n is None else f'{n:.1f}'.removesuffix('.0'))
-        signal = latest.get('signal','') if active else ''
-        self.signal.setText(health.display_units(signal or '—'))
-        strength = signal.rstrip('%').strip()
-        self.strength.setValue(int(strength) if strength.isdigit() else 0)
-        band = latest.get('band') if active else None
-        self.channel.setText(((health.display_units(band)+' · ') if band else '信道 ')+((latest.get('channel') or '—') if active else '—')+'  ›')
-        self.channel.setToolTip((latest.get('bssid') or '') if active else '')
+        if wired:
+            adapter_text = (self.wired.get('adapter') if self.wired else '') or (latest.get('adapter') if active else '')
+            ip_text = (self.wired.get('ip') if self.wired else '') or (latest.get('ip') if active else '')
+            speed = (self.wired.get('link_speed') or self.wired.get('rx') or self.wired.get('tx')) if self.wired else ''
+            model = self.wired.get('model', '') if self.wired else ''
+            self.signal.setText((f'{adapter_text} · {ip_text}' if adapter_text and ip_text else adapter_text) or '未连接')
+            self.strength.setValue(0)
+            self.channel.setText(f'{speed}  ›' if speed else '连接详情  ›')
+            self.channel.setToolTip('\n'.join(part for part in (model, ip_text) if part))
+        else:
+            signal = latest.get('signal','') if active else ''
+            self.signal.setText(health.display_units(signal or '—'))
+            strength = signal.rstrip('%').strip()
+            self.strength.setValue(int(strength) if strength.isdigit() else 0)
+            band = latest.get('band') if active else None
+            self.channel.setText(((health.display_units(band)+' · ') if band else '信道 ')+((latest.get('channel') or '—') if active else '—')+'  ›')
+            self.channel.setToolTip((latest.get('bssid') or '') if active else '')
 
     def closeEvent(self, event):
         self.timer.stop()
@@ -1340,7 +1631,103 @@ class Dashboard(QWidget):
         self.check.wait()
         self.reader.wait()
         self.wlan.wait()
+        self.wired_task.wait()
         super().closeEvent(event)
+
+
+def _smoke_auth_login(folder):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from urllib.parse import urlsplit
+    import uuid
+
+    submitted = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == '/':
+                body = (
+                    b'<form name="f1" onsubmit="return ee(1)">'
+                    b'<input type=text name=DDDDD><input type=password name=upass>'
+                    b'<input type=submit name=0MKKey value="login"></form>'
+                    b'<script src="/a40.js"></script>'
+                )
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+            elif self.path == '/a40.js':
+                body = (
+                    b'function ee(){ fetch("/eportal/portal/login?smoke=1"); return false; }\n'
+                    b'var jsVersion = "4.5.2";\n'
+                )
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/javascript')
+            elif self.path.startswith('/eportal/portal/login'):
+                submitted.append(self.path)
+                body = b'ok'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/plain')
+            else:
+                self.send_response(404)
+                body = b''
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{port}/'
+    smoke_target = 'SEU-Smoke-' + uuid.uuid4().hex
+    orig = (auth.TARGET, auth.ENABLED, auth.PAUSED, auth.allowed, auth._login_request,
+            diagnose.network, diagnose.portal, diagnose.account)
+    states = iter(['离线', '在线'])
+    enabled = Path(folder) / 'smoke.enabled'
+    enabled.write_text('', encoding='ascii')
+    saved_cred = False
+    try:
+        if WINDOWS:
+            auth.credentials.save(smoke_target, 'smoke-user', 'smoke-pass')
+            saved_cred = True
+            auth.TARGET = smoke_target
+        else:
+            orig_read = auth.credentials.read
+            auth.credentials.read = lambda target: ('smoke-user', 'smoke-pass')
+        auth.ENABLED = enabled
+        auth.PAUSED = Path(folder) / 'smoke.paused'
+        auth.allowed = lambda u, *, wired=False, portal=None: urlsplit(u).hostname == '127.0.0.1' and urlsplit(u).port == port
+        auth._login_request = lambda target, wired, portal=None: True if target.path.rstrip('/') == '/eportal/portal/login' else None
+        diagnose.network = lambda *a, **kw: {'mode': 'wired', 'wifi': diagnose.WIRED, 'adapter': 'SmokeEth', 'ip': '127.0.0.1'}
+        diagnose.portal = lambda wired=None, ip='': url
+        diagnose.account = lambda ip, *, wired=None: next(states, '在线')
+        result = auth.login('127.0.0.1', adapter='SmokeEth')
+        if result != '校方已确认在线' or submitted != ['/eportal/portal/login?smoke=1']:
+            raise RuntimeError(f'auth smoke mismatch: result={result!r}, submitted={submitted!r}')
+        # Also exercise Playwright timeout error path inside frozen runtime.
+        with auth.sync_playwright() as pw:
+            browser = pw.chromium.launch(**runtime.browser_options(pw), args=['--no-proxy-server'], timeout=15000)
+            context = browser.new_context(service_workers='block', accept_downloads=False)
+            page = context.new_page()
+            page.set_default_timeout(150)
+            try:
+                page.locator('#never-exists').wait_for()
+            except Exception as exc:
+                if isinstance(exc, ModuleNotFoundError):
+                    raise
+            finally:
+                browser.close()
+    finally:
+        if saved_cred:
+            auth.credentials.forget(smoke_target)
+        elif not WINDOWS:
+            auth.credentials.read = orig_read
+        (auth.TARGET, auth.ENABLED, auth.PAUSED, auth.allowed, auth._login_request,
+         diagnose.network, diagnose.portal, diagnose.account) = orig
+        server.shutdown()
+        server.server_close()
 
 
 def main():
@@ -1371,15 +1758,27 @@ def main():
     elif not smoke:
         system.watch_panel(server, window)
     if smoke:
+        import os
         from tempfile import TemporaryDirectory
+        import traceback
         window.close()
         if not window.windowIcon().availableSizes():
             sys.exit(1)
-        with TemporaryDirectory() as profile, campus.sync_playwright() as pw:
-            campus.PROFILE = Path(profile)
-            with campus.open_profile(pw, headless=True) as context:
-                if context.pages[0].evaluate('1 + 1') != 2:
-                    sys.exit(1)
+        try:
+            with TemporaryDirectory() as profile:
+                with campus.sync_playwright() as pw:
+                    campus.PROFILE = Path(profile)
+                    with campus.open_profile(pw, headless=True) as context:
+                        if context.pages[0].evaluate('1 + 1') != 2:
+                            sys.exit(1)
+                _smoke_auth_login(profile)
+        except Exception:
+            detail = traceback.format_exc()
+            log_file = os.environ.get('NAIBOX_SMOKE_LOG')
+            if log_file:
+                Path(log_file).write_text(detail, encoding='utf-8')
+            sys.stderr.write(detail)
+            sys.exit(1)
         return
     window.guide.initialize()
     window.show()

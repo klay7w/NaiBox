@@ -81,6 +81,14 @@ def network(details=False):
         return {'wifi': UNKNOWN_WIFI}
 
 
+def wired_adapters():
+    return []
+
+
+def renew_wired(adapter):
+    raise RuntimeError('Linux 暂不支持有线 DHCP 续租')
+
+
 def settings(data):
     return [('随机硬件地址', data['mac']), ('DNS 服务器', data['dns'] or '未确认')]
 

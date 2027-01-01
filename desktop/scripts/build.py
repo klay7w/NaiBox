@@ -64,8 +64,13 @@ def main():
                 print(f'{item.compress_size / 1024**2:5.1f} MiB  {item.filename}')
         bundle.extractall(folder)
         exe = Path(folder) / app.name / 'NaiBox.exe'
-        env.update(LOCALAPPDATA=folder, PATH=os.pathsep.join(map(str, paths[-2:])))
-        subprocess.run([exe, '--smoke-test'], cwd=folder, env=env, check=True, timeout=90)
+        smoke_log = Path(folder) / 'smoke.log'
+        env.update(LOCALAPPDATA=folder, PATH=os.pathsep.join(map(str, paths[-2:])), NAIBOX_SMOKE_LOG=str(smoke_log))
+        result = subprocess.run([exe, '--smoke-test'], cwd=folder, env=env, timeout=90)
+        if result.returncode:
+            if smoke_log.exists():
+                print(smoke_log.read_text(encoding='utf-8', errors='replace'), file=sys.stderr)
+            raise subprocess.CalledProcessError(result.returncode, [exe, '--smoke-test'])
     with archive.open('rb') as file:
         digest = hashlib.file_digest(file, 'sha256').hexdigest()
     checksum.write_text(f'{digest}  {archive.name}\n', encoding='ascii')

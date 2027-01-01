@@ -6,6 +6,9 @@ import json
 import re
 from statistics import median, fmean
 
+from common import is_wired
+import runtime
+
 DAY = 86400
 MONITOR_EVENTS = ('启动监测', '停止监测')
 
@@ -47,16 +50,17 @@ def daily_summary(rows, midnight):
     connected = None
     unavailable = high = 0
     prior = None
+    gap = runtime.stale_after()
     for r in rows:
         if r.get('event') == '8001':
             connected = r['ts']
-        if r.get('event') == '8003' or r.get('state') == '未连接 SEU-WLAN':
+        if r.get('event') == '8003' or r.get('state') in ('未连接 SEU-WLAN', '未连接有线网络'):
             connected = None
         if r.get('action') in MONITOR_EVENTS:
             prior = None
         if 'state' not in r:
             continue
-        if prior and r['ts'] >= midnight and r['ts'] - prior['ts'] <= 45:
+        if prior and r['ts'] >= midnight and r['ts'] - prior['ts'] <= gap:
             interval = r['ts'] - max(prior['ts'], midnight)
             if 'external' in prior and not reachable(prior):
                 unavailable += interval
@@ -136,6 +140,8 @@ def combine(rows, wireless, now):
                     key=lambda r: r['ts'])
     window = deque()
     last = None
+    gap = runtime.stale_after()
+    span = max(60, gap)
     for r in result:
         if r.get('event') == '8003' or r.get('action') in MONITOR_EVENTS:
             window.clear()
@@ -143,10 +149,10 @@ def combine(rows, wireless, now):
             continue
         if last and (last.get('adapter') != r.get('adapter') or last.get('ip') != r.get('ip')
                      or last.get('gateway') != r.get('gateway')
-                     or r['ts'] - last['ts'] > 45):
+                     or r['ts'] - last['ts'] > gap):
             window.clear()
         last = r
-        while window and window[0][0] <= r['ts'] - 60:
+        while window and window[0][0] <= r['ts'] - span:
             window.popleft()
         window.extend((r['ts'], v) for v in packets(r))
         r['metrics'] = metrics([v for _, v in window])
@@ -161,13 +167,13 @@ def reachable(r):
 def problem(r):
     if r['state'] == '无线状态未知':
         return r['state']
-    if r['state'] == '未连接 SEU-WLAN':
+    if r['state'] in ('未连接 SEU-WLAN', '未连接有线网络'):
         return '未连接校园网'
     if r['state'] == '校园网账号离线':
         return '账号离线'
     if r.get('ip') == '' or (r.get('ip') or '').startswith('169.254.'):
         return '地址异常'
-    if r['state'] == '网关及校内探测异常，检查无线链路':
+    if r['state'] in ('网关及校内探测异常，检查无线链路', '网关及校内探测异常，检查有线链路'):
         return '网关与校内失联'
     if r.get('external') == r.get('backup') == 'curl-6':
         return '域名解析异常'
@@ -214,7 +220,10 @@ def describe(r):
         title = '主站超时'
     if r.get('action'):
         title = r['action'] + ' · ' + title
-    detail = f"信号 {display_units(r.get('signal') or '—')}  ·  网关 {display_units(r.get('ping') or '—')}"
+    if is_wired(r):
+        detail = f"有线 {r.get('adapter') or '—'}  ·  网关 {display_units(r.get('ping') or '—')}"
+    else:
+        detail = f"信号 {display_units(r.get('signal') or '—')}  ·  网关 {display_units(r.get('ping') or '—')}"
     if reachable(r):
         if r.get('backup') == '200':
             detail += '  ·  备用站可达'
@@ -251,6 +260,7 @@ OUTAGES = {'无线断开','连接失败','未连接校园网','账号离线','�
 def incidents(rows):
     result = []
     active = before = None
+    gap = runtime.stale_after()
     for r in rows:
         t = r['ts']
         event = r.get('event')
@@ -258,7 +268,7 @@ def incidents(rows):
             before = None
             active = None
             continue
-        if active and t - active.points[-1]['ts'] > 45:
+        if active and t - active.points[-1]['ts'] > gap:
             active = None
         if event in ('8003', '8002'):
             if active and active.kind in OUTAGES:
@@ -266,7 +276,7 @@ def incidents(rows):
                 continue
             active = Incident(describe(r)[0], t)
             result.append(active)
-            if before and t - before['ts'] <= 45:
+            if before and t - before['ts'] <= gap:
                 active.points.append(before)
             active.points.append(r)
             before = None
@@ -293,7 +303,7 @@ def incidents(rows):
             if kind and not active:
                 active = Incident(kind, t)
                 result.append(active)
-                if before and t - before['ts'] <= 45:
+                if before and t - before['ts'] <= gap:
                     active.points.append(before)
             if active:
                 active.points.append(r)
@@ -323,6 +333,7 @@ def access_points(rows):
     groups = defaultdict(list)
     switches = []
     previous = None
+    gap = runtime.stale_after()
     for r in rows:
         if r.get('action') in MONITOR_EVENTS or r.get('event') == '8003':
             previous = None
@@ -332,7 +343,7 @@ def access_points(rows):
         if key:
             groups[key].append(r)
             if (previous and previous.get('adapter') == r.get('adapter')
-                    and r['ts'] - previous['ts'] <= 45 and previous['bssid'] != key):
+                    and r['ts'] - previous['ts'] <= gap and previous['bssid'] != key):
                 switches.append((r['ts'], previous['bssid'], key))
         previous = r if key else None
     return groups, switches[::-1]
@@ -351,6 +362,7 @@ def chart_data(rows, events, first, days, mode):
             totals[(datetime.fromtimestamp(t).date()-first).days].append(value)
         return [round(fmean(totals[i]),1) if mode == 3 and totals[i] else len(totals[i]) for i in range(days)]
     prev = None
+    gap = runtime.stale_after()
     for r in rows:
         if r.get('action') in MONITOR_EVENTS:
             prev = None
@@ -360,7 +372,7 @@ def chart_data(rows, events, first, days, mode):
         i = (dt.date()-first).days
         if mode == 5 and r['metrics'][0] is not None and 0 <= i < days:
             hours[i,dt.hour].append(r['metrics'][0])
-        if prev and 0 < r['ts']-prev['ts'] <= 45 and mode != 5:
+        if prev and 0 < r['ts']-prev['ts'] <= gap and mode != 5:
             if (mode == 1 and 'external' in prev and not reachable(prev)) or (mode == 4 and (prev['metrics'][0] or 0) >= 300):
                 last = datetime.fromtimestamp(prev['ts'])
                 j = (last.date()-first).days
