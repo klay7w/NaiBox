@@ -33,7 +33,6 @@ class ConnectionConfigTests(unittest.TestCase):
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(runtime, 'CONNECTION', self.config_path))
         stack.enter_context(patch.object(runtime, 'WIRED_SUPPORTED', True))
-        stack.enter_context(patch.object(probes, 'WIRED_SUPPORTED', True))
 
     def test_defaults_and_atomic_persistence(self):
         self.assertEqual(runtime.connection_config(),
@@ -108,20 +107,6 @@ class ConnectionConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runtime.save_connection('wired', 'eth0')
 
-    def test_linux_probes_network_accepts_mode_and_adapter_without_type_error(self):
-        from linux import probes as linux_probes
-
-        self.assertFalse(linux_probes.WIRED_SUPPORTED)
-        device = {'adapter': 'wlan0', 'wifi': net.SSID, 'profile': 'campus',
-                  'bssid': '11:22:33:44:55:66', 'band': '5 GHz', 'signal': '90%', 'channel': '36'}
-        cfg = ['GENERAL.CON-UUID:campus', 'IP4.ADDRESS[1]:10.1.2.3/24', 'IP4.GATEWAY:10.1.2.1']
-        with patch.object(linux_probes, 'interfaces', return_value=[dict(device)]), \
-                patch.object(linux_probes, 'nm', return_value=cfg):
-            result = linux_probes.network(details=False, mode='wired', adapter='eth0')
-        self.assertEqual(result['wifi'], net.SSID)
-        self.assertEqual(result['adapter'], 'wlan0')
-        self.assertEqual(result['ip'], '10.1.2.3')
-
     @windows
     def test_windows_edge_fallback_when_chromium_missing(self):
         pw = SimpleNamespace(chromium=SimpleNamespace(executable_path=r'Z:\missing\chrome.exe'))
@@ -135,6 +120,22 @@ class ConnectionConfigTests(unittest.TestCase):
                 patch.object(os.path, 'isfile', return_value=True), \
                 patch.object(runtime, 'windows_edge', return_value=r'C:\Edge\msedge.exe'):
             self.assertEqual(runtime.browser_options(pw), {'channel': None})
+
+
+class LinuxBackendContractTests(unittest.TestCase):
+    def test_linux_probes_network_accepts_mode_and_adapter_without_type_error(self):
+        from linux import probes as linux_probes
+
+        self.assertFalse(linux_probes.WIRED_SUPPORTED)
+        device = {'adapter': 'wlan0', 'wifi': net.SSID, 'profile': 'campus',
+                  'bssid': '11:22:33:44:55:66', 'band': '5 GHz', 'signal': '90%', 'channel': '36'}
+        cfg = ['GENERAL.CON-UUID:campus', 'IP4.ADDRESS[1]:10.1.2.3/24', 'IP4.GATEWAY:10.1.2.1']
+        with patch.object(linux_probes, 'interfaces', return_value=[dict(device)]), \
+                patch.object(linux_probes, 'nm', return_value=cfg):
+            result = linux_probes.network(details=False, mode='wired', adapter='eth0')
+        self.assertEqual(result['wifi'], net.SSID)
+        self.assertEqual(result['adapter'], 'wlan0')
+        self.assertEqual(result['ip'], '10.1.2.3')
 
 
 @windows
