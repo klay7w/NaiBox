@@ -14,6 +14,7 @@ PAUSED = DATA / 'auto.paused'
 USER = 'input[type=text][name=DDDDD]:visible'
 PASSWORD = 'input[type=password][name=upass]:visible'
 BUTTON = 'input[type=button][name="0MKKey"]:visible'
+WIRED_BUTTON = 'input[type=button][name="0MKKey"]:visible, input[type=submit][name="0MKKey"]:visible'
 
 
 def resume_at():
@@ -55,31 +56,58 @@ def forget():
     PAUSED.unlink(missing_ok=True)
 
 
-def allowed(url):
+def supports_auto_login(portal_url):
+    u = urlsplit(str(portal_url or ''))
+    return (u.scheme == 'https' and u.hostname == 'w.seu.edu.cn'
+            and u.port in (None, 443) and not u.username and not u.password)
+
+
+def allowed(url, *, wired=False, portal=None):
+    if portal is not None and not supports_auto_login(portal):
+        return False
     u = urlsplit(url)
+    path = u.path.lower()
     return (u.scheme == 'https' and u.hostname == 'w.seu.edu.cn' and
             u.port in (None, 443, 804) and not u.username and not u.password and
-            'logout' not in u.path.lower())
+            'logout' not in path)
+
+
+def _login_request(target, wired=False, portal=None):
+    if portal is not None and not supports_auto_login(portal):
+        return None
+    if target.path.rstrip('/').lower() == '/eportal/portal/login':
+        return target.port == 804
+    return None
 
 
 def login(ip, stopping=lambda: False, *, adapter=None):
     sent = False
     ready = False
+    wired = net.is_wired(net.network())
+    portal_url = net.portal(wired=wired, ip=ip)
+    if not supports_auto_login(portal_url) or not allowed(portal_url, wired=wired, portal=portal_url):
+        return 'HTTP 认证页不支持自动认证，请手动登录'
+    button = WIRED_BUTTON if wired else BUTTON
 
     def cancelled():
         if stopping() or not ENABLED.exists() or resume_at():
             return True
         current = net.network()
-        return current.get('ip') != ip or (adapter is not None and current.get('adapter') != adapter)
+        return (not net.is_campus_link(current)
+                or net.is_wired(current) != wired
+                or net.portal(wired=wired, ip=current.get('ip', '')) != portal_url
+                or current.get('ip') != ip
+                or (adapter is not None and current.get('adapter') != adapter))
 
     def guard(route):
         nonlocal sent
         url = route.request.url
-        if not allowed(url):
+        if not allowed(url, wired=wired, portal=portal_url):
             return route.abort()
         target = urlsplit(url)
-        if target.path.rstrip('/') == '/eportal/portal/login':
-            if target.port != 804 or not ready or sent or cancelled():
+        login_port_ok = _login_request(target, wired, portal=portal_url)
+        if login_port_ok is not None:
+            if not login_port_ok or not ready or sent or cancelled():
                 return route.abort()
             sent = True
         # A browser may otherwise follow a redirect without invoking guard again.
@@ -98,16 +126,16 @@ def login(ip, stopping=lambda: False, *, adapter=None):
         context.route_web_socket('**/*', lambda ws: ws.close())
         page = context.new_page()
         page.set_default_timeout(12000)
-        page.goto(net.PORTAL, wait_until='domcontentloaded')
-        page.locator(BUTTON).wait_for()
+        page.goto(portal_url, wait_until='domcontentloaded')
+        page.locator(button).first.wait_for()
         page.wait_for_function("typeof window.ee === 'function'")
-        if not allowed(page.url) or cancelled() or net.account(ip) != '离线':
+        if not allowed(page.url, wired=wired, portal=portal_url) or cancelled() or net.account(ip) != '离线':
             return '状态变化，取消登录'
         user, password = credentials.read(TARGET)
         ready = True
         page.locator(USER).fill(user)
         page.locator(PASSWORD).fill(password)
-        page.locator(BUTTON).click()
+        page.locator(button).first.click()
         for _ in range(5):
             page.wait_for_timeout(1200)
             if net.account(ip) == '在线':

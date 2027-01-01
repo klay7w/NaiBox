@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScroll
                                QVBoxLayout, QWidget, QToolButton, QToolTip, QSizePolicy)
 
 from common import health
+import runtime
 from runtime import WINDOWS
 
 TEXT_FONTS = "'Microsoft YaHei UI'" if WINDOWS else "'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'sans-serif'"
@@ -388,8 +389,9 @@ class Trend(QWidget):
             p.setBrush(Qt.NoBrush)
         points = []
         prev = 0
+        gap = runtime.stale_after() if self.index < 3 else 45
         for ts,v in self.points:
-            if v is None or ts-prev > 45:
+            if v is None or ts-prev > gap:
                 draw(points)
                 points = []
             if v is not None:

@@ -33,7 +33,7 @@ def open_panel():
         subprocess.Popen(PANEL)
 
 
-def popup(hwnd, tip, log):
+def popup(hwnd, tip, log, stop):
     menu = gui.CreatePopupMenu()
     try:
         for line in tip.splitlines():
@@ -41,6 +41,8 @@ def popup(hwnd, tip, log):
         gui.AppendMenu(menu, c.MF_SEPARATOR, 0, '')
         gui.AppendMenu(menu, c.MF_STRING, 1, '打开 NaiBox')
         gui.AppendMenu(menu, c.MF_STRING, 2, '查看诊断日志')
+        gui.AppendMenu(menu, c.MF_SEPARATOR, 0, '')
+        gui.AppendMenu(menu, c.MF_STRING, 3, '停止监测并退出')
         gui.SetMenuDefaultItem(menu, 1, False)
         foreground(hwnd)
         x, y = gui.GetCursorPos()
@@ -52,6 +54,8 @@ def popup(hwnd, tip, log):
         open_panel()
     elif choice == 2:
         subprocess.Popen(['notepad.exe', str(log)])
+    elif choice == 3:
+        win32event.SetEvent(stop)
 
 
 def start(stop, log, latest):
@@ -73,7 +77,7 @@ def run(stop, log, latest):
             opened = time.monotonic()
             open_panel()
         elif lp == c.WM_RBUTTONUP:
-            popup(hwnd, describe(latest(), datetime.now(), details=True), log)
+            popup(hwnd, describe(latest(), datetime.now(), details=True), log, stop)
         return 0
 
     wc = gui.WNDCLASS()

@@ -1,5 +1,7 @@
 import pywintypes
 import win32cred
+# pywin32's CredRead converts LastWritten FILETIME via a C-level import of win32timezone.
+import win32timezone  # noqa: F401
 
 
 def save(target, user, password):
